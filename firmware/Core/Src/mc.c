@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens20"
+#define MCU_FW "30c84c5-usens21"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -2785,7 +2785,7 @@ static void est_u_decay(void);    /* затухание U/I оценщика н�
 /* Фильтры напряжения/тока оценщика. Объявлены здесь, а не у est_rpm,
    потому что нужны и в ветке выбега (затухание и bumpless-вход). */
 static float est_u_f = 0.0f, est_i_f = 0.0f;
-static uint8_t est_coast = 1u;   /* 1 — были на выбеге, нужен bumpless-вход */
+
 
 /* --- Кольцо трассировки контура (см. LoopTrace_t в mc.h) ---------------
    Пишется в конце speed_and_limits, то есть на 225 Гц. Пока идёт выгрузка,
@@ -2908,14 +2908,7 @@ static void speed_and_limits(uint32_t dt_us)
                           mc_i_ref > 0 && mc_i_meas > 0) ? 1u : 0u;
       if (motoring)
       {
-        if (est_coast)
-        {
-          /* Bumpless-вход: после выбега заполняем фильтры текущим U/I,
-             чтобы первый вызов не считал обороты по затухшему значению. */
-          est_u_f = (float)ue / 10.0f;
-          est_i_f = (float)ie;
-          est_coast = 0u;
-        }
+
         int32_t ne = est_rpm((int32_t)ue, ie);
         static uint32_t blind_us = 0;
         if (ne > 0)                          /* наблюдаемая оценка есть */
@@ -2944,8 +2937,6 @@ static void speed_and_limits(uint32_t dt_us)
         /* Выбег/торможение: при живом энкодере берём его, иначе держим
            последнюю оценку и медленно гасим. Одиночный импульс не считаем
            «живым»: нужно хотя бы два периода в кольце, иначе west прыгает. */
-        est_coast = 1u;
-        est_u_decay();   /* U-фильтр не должен замерзать на выбеге */
         uint32_t ecnt;
         __disable_irq();
         ecnt = enc_ring_cnt;
@@ -2960,6 +2951,7 @@ static void speed_and_limits(uint32_t dt_us)
           /* SP1: без энкодера оценка «забывается» с tau 2 с (ED0) или
              0.7 с (ED1). Быстрое забывание возвращает момент раньше:
              мотор не успевает встать, цикл срыв-подхват уходит. */
+          est_u_decay();   /* не даём старому U поднимать оценку импульсами duty */
           float tau_c = mc_coast_fast ? 0.7f : 2.0f;
           int32_t dec = (int32_t)((float)mc_rpm_est * est_dt_s / tau_c);
           if (dec < 1) dec = 1;
@@ -4751,7 +4743,6 @@ static void est_reset(void)
 {
   est_u_f = 0.0f;
   est_i_f = 0.0f;
-  est_coast = 1u;
 }
 
 /* Поправка модели по энкодеру. Пока датчик жив, модель подстраивается под
