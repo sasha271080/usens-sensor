@@ -408,6 +408,15 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   if (match(buf, len, "UH", 2) && parse_u32(buf, len, 2, &v))
   { if (mc_cal_busy()) return; if (v >= 0 && v <= 6000) u_hi_dv = v; return; }
 
+  /* EU<мс>/EI<мс> — постоянные времени фильтров оценщика (напряжение и ток).
+     Только RAM: в конфиг не пишутся, после сброса снова 355 мс. Диапазон
+     5…2000 мс. Нужны для подбора сглаживания без перепрошивки: на переходных
+     длинный фильтр даёт запаздывание I·R, короткий — шум на ШИМ. */
+  if (match(buf, len, "EU", 2) && parse_u32(buf, len, 2, &v))
+  { if (mc_cal_busy()) return; if (v >= 5 && v <= 2000) est_tau_u_ms = (uint16_t)v; return; }
+  if (match(buf, len, "EI", 2) && parse_u32(buf, len, 2, &v))
+  { if (mc_cal_busy()) return; if (v >= 5 && v <= 2000) est_tau_i_ms = (uint16_t)v; return; }
+
   if (buf[0] == 'Z' && len >= 4 && buf[1] >= '0' && buf[1] <= '9')
   {
     if (mc_cal_busy()) return;

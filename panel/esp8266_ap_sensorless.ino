@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.67     2026-12-12      кнопки источника U (UO0/UO1) и UO в белом списке
+   ВЕРСИЯ ПАНЕЛИ 2.68     2026-12-13      напряжения датчика и формулы в одной шкале, вес датчика, EU/EI
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -103,7 +103,7 @@ CSV-шапка/строка синхронизированы.
    2.34 главная панель восстановлена; AR показывает только свежий отчёт (X-Cal-Age).
    2.33 AP_PASS/STA_SSID вынесены из публичной копии; AR ждёт свежий отчёт.
    2.32 раздел «Автонастройка»: AT/AX/AR/AS из панели, статус и отчёт AR.
-   Открыли файл в Arduino IDE и в шапке видите 2.67 — версия свежая.
+   Открыли файл в Arduino IDE и в шапке видите 2.68 — версия свежая.
    Номер дублируется в панели: строка «диагностика» и /api/info (поле fw).
    ========================================================================== */
 
@@ -157,7 +157,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.67-sens"
+#define FW_VERSION      "2.68-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -584,6 +584,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
       <div class="row"><span>напряжение: формула</span><b id="mv">—</b></div>
       <div class="row"><span>напряжение: датчик</span><b id="umvV">—</b></div>
       <div class="row"><span>расхождение</span><b id="uDif">—</b></div>
+      <div class="row"><span>вес датчика</span><b id="uW">—</b></div>
       <div class="row"><span>источник U для модели</span><b id="uSrc">—</b></div>
       <div class="btns" style="margin-top:6px">
         <button data-cmd="UO0">U с датчика</button>
@@ -1179,11 +1180,20 @@ function render(j){
   var dlm=(j.dl!==undefined?j.dl:0);
   bar('dBar', dlm>0 ? (j.duty/(dlm*10)*100) : (j.duty/9));
   $('mv').textContent=j.mv+' В';
-  /* Два напряжения рядом: что насчитала формула (duty·UV·1.41) и что
-     реально видит датчик на клеммах. Расхождение в 1.5–1.7 раза — норма:
-     расчёт предполагает полную шину. Четвёртая строка говорит, какой
-     источник сейчас у модели: датчик (uval=1) или формула. */
-  if(j.umv!==undefined){
+  /* Оба напряжения в ОДНОЙ шкале: ucv — формула, usv — датчик, уже умноженный
+     на UK в прошивке (дВ). Сырое umv (делитель 167.4) для сравнения не
+     годится: оно в 1.48 раза меньше и давало «расхождение 40 %» на ровном
+     месте. Ниже 4–5 % скважности датчик проваливается — это видно по строке.
+     «Вес датчика» — сколько его подмешано к формуле в режиме UO0. */
+  if(j.usv!==undefined && j.ucv!==undefined){
+    var uS=j.usv/10, uF=j.ucv/10, dU=uS-uF;
+    $('umvV').textContent=uS.toFixed(1)+' В · '+(j.uok2?'жив':'НЕТ');
+    $('umvV').className=j.uok2?'':'v-warn';
+    $('uDif').textContent=(uF>0.5)
+      ? ((dU>=0?'+':'')+dU.toFixed(1)+' В · '+(dU*100/uF).toFixed(0)+' %')
+      : '—';
+    $('uW').textContent=(j.wsv!==undefined ? ((j.wsv/10).toFixed(0)+' % · UO'+(j.uval?'0':'1')) : '—');
+  } else if(j.umv!==undefined){
     var uS=j.umv/1000, uF=(j.mv||0), dU=uF-uS;
     $('umvV').textContent=uS.toFixed(1)+' В · '+(j.uok2?'жив':'НЕТ');
     $('umvV').className=j.uok2?'':'v-warn';
@@ -1562,7 +1572,7 @@ $('csvBtn').onclick=function(){
   csvOn=false;
   $('csvBtn').textContent='Записать CSV'; $('csvBtn').classList.remove('on');
   var head='t,rpm,rpm_set,renc,eq,cur_a,rms_a,duty_pct,mv,p_w,trip,'+
-           'iref_a,cl_cur_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,mk,mi,md,bk,bki,bkd,mcf,umv,uraw,uok2,uval,th,rr,pl,thp,thf,tht,thi,eg,eok,esp,eduty,ovr,'+
+           'iref_a,cl_cur_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,mk,mi,md,bk,bki,bkd,mcf,umv,uraw,uok2,uval,usv,ucv,wsv,uf,ifs,nrw,th,rr,pl,thp,thf,tht,thi,eg,eok,esp,eduty,ovr,'+
            'fr,fd,sl,ss,ru,rd,uv,bt,cikp,ciki,cl_a,cn_a,tc,tb,tz,tr,tm_a,tf_a,ts,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,uav,iav_a,wav,west,ksc,sp,st,sps,soft,ecnt,mfw,stall,stblk,stms,sthits,srsn,srtm,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,cal,cal_target_ma,calpt,calpass,calwhy,kl,cmd\n';
   var blob=new Blob([head+csvRows.join('')],{type:'text/csv;charset=utf-8'});
   var a=document.createElement('a');
@@ -1866,6 +1876,8 @@ static bool cmdAllowed(const String &c)
     "US",  /* калибровка датчика напряжения: US<мВ>, например US60300 */
     "UK",  /* UK<промилле> — перевод измеренных вольт в шкалу модели (1480 = 1.48) */
     "UH",  /* UH<дВ> — потолок по измеренному U для защиты от разноса (600 = 60 В) */
+    "EU",  /* EU<мс> — постоянная времени фильтра напряжения оценщика */
+    "EI",  /* EI<мс> — постоянная времени фильтра тока оценщика */
     "UO"   /* UO0 — модель на датчике, UO1 — на расчёте (duty·UV) */
   };
   for (size_t i = 0; i < sizeof(NUM) / sizeof(NUM[0]); i++)

@@ -211,6 +211,9 @@ extern volatile uint8_t mc_u_ok;   /* датчик жив и в диапазон
 extern volatile uint8_t mc_u_force_calc; /* 1 — модель на расчёте (UO1), 0 — датчик (UO0) */
 extern volatile uint32_t u_scale_pm;     /* UK: перевод измеренных вольт в шкалу модели, промилле */
 extern volatile int32_t  u_hi_dv;        /* UH: потолок по измеренному U, дВ (0 — выкл.) */
+extern volatile uint16_t est_tau_u_ms;   /* EU: постоянная времени фильтра U, мс (только RAM) */
+extern volatile uint16_t est_tau_i_ms;   /* EI: постоянная времени фильтра I, мс (только RAM) */
+extern volatile float    mc_w_sensor;    /* вес датчика в слиянии, 0…1 (диагностика) */
 extern volatile int32_t mc_temp_x10;  /* оценка температуры обмотки, 0.1 °C */
 extern volatile int32_t mc_r_mohm;    /* оценка сопротивления обмотки, мОм */
 extern volatile int32_t mc_p_loss;    /* мощность потерь в обмотке, Вт */

@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens5"
+#define MCU_FW "30c84c5-usens6"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -2578,11 +2578,41 @@ static void speed_and_limits(uint32_t dt_us)
          источник, но west не прыгает. */
       static int32_t u_src_dv = 0;
       static uint8_t u_src_init = 0u;
-      /* Датчик в доверии — измеренное напряжение, приведённое к шкале модели
-         (UK); иначе прежний расчёт по скважности и сети. */
-      int32_t u_target = u_use_model
-        ? u_meas_scaled_dv()
-        : calc_u_dv(mc_duty, mc_i_meas);
+      /* Источник напряжения для модели.
+         UO1 — только формула (рабочий режим, проверен на стенде).
+         UO0 — взвешенное слияние: датчик подмешивается только там, где он
+         достоверен (скважность и ток выше мёртвой зоны), остальное — формула.
+         Вес по скважности: 0 ниже 4 %, 1 выше 6 %; поправка по току: 0.2 при
+         0.3 А и ниже, 1.0 при 1.2 А и выше (на малом токе при малой скважности
+         датчик проваливается — проверено логом 14-30-45). */
+      int32_t u_calc = calc_u_dv(mc_duty, mc_i_meas);
+      int32_t u_target = u_calc;
+      if (u_use_model)
+      {
+        int32_t u_sens = u_meas_scaled_dv();
+        float duty_pct = (float)mc_duty / 10.0f;
+        float amps     = (float)((mc_i_meas < 0) ? -mc_i_meas : mc_i_meas)
+                         / (float)I_CNT_PER_A;
+        float qd = (duty_pct - 4.0f) / 2.0f;         /* 0 при 4 %, 1 при 6 % */
+        float qi = (amps - 0.3f) / 0.9f;             /* 0 при 0.3 А, 1 при 1.2 А */
+        if (qd < 0.0f) qd = 0.0f;
+        if (qd > 1.0f) qd = 1.0f;
+        if (qi < 0.0f) qi = 0.0f;
+        if (qi > 1.0f) qi = 1.0f;
+        float w_t = qd * (0.2f + 0.8f * qi);
+        /* Плавно, 0.02 за вызов (~25 мс): без ступеньки при входе/потере датчика */
+        float w = mc_w_sensor;
+        if (w_t > w) { w += 0.02f; if (w > w_t) w = w_t; }
+        else         { w -= 0.02f; if (w < w_t) w = w_t; }
+        if (w < 0.0f) w = 0.0f;
+        if (w > 1.0f) w = 1.0f;
+        mc_w_sensor = w;
+        u_target = u_calc + (int32_t)((float)(u_sens - u_calc) * w);
+      }
+      else
+      {
+        mc_w_sensor = 0.0f;
+      }
       if (!u_src_init) { u_src_dv = u_target; u_src_init = 1u; }
       else             { u_src_dv += (u_target - u_src_dv) / 4; }
       int32_t ue = u_src_dv;
@@ -4321,6 +4351,18 @@ uint8_t mc_cal_busy(void)
 #define EST_EMA_1_80   0.355f        /* 1/80 при 225 Гц — рабочий, проверен */
 #define EST_EMA_TAU    EST_EMA_1_80
 
+/* Постоянные времени фильтров оценщика, мс. Разделены по напряжению и току:
+   на переходных ток меняется быстрее, и запаздывание I·R портит оценку
+   сильнее, чем запаздывание U. Меняются командами EU/EI (только RAM, без
+   записи в конфиг) — чтобы подбирать сглаживание без перепрошивки.
+   355 мс по умолчанию — прежнее проверенное поведение: пока команды не
+   поданы, прошивка считает ровно как usens5. */
+volatile uint16_t est_tau_u_ms = 355u;   /* EU */
+volatile uint16_t est_tau_i_ms = 355u;   /* EI */
+
+/* Вес датчика в слиянии (0…1) — для телеметрии. */
+volatile float mc_w_sensor = 0.0f;
+
 /* Токи 0.55..2.40 А; крайние точки — продолжение линейного участка
    (ниже 0.55 kФ ~ 0.0176*I, выше 2.14 — то же с насыщением). */
 static const float est_i_tab[] = { 0.55f, 0.66f, 0.93f, 1.21f, 1.51f, 1.81f, 2.14f, 2.40f };
@@ -4383,11 +4425,18 @@ static int32_t est_rpm(int32_t u, int32_t i_cnt)
      разброс в сотни оборотов. Коэффициент считается от ФАКТИЧЕСКОГО шага
      оценщика (est_dt_s выставляет контур): при 225 Гц и tau = 0.355 с это
      ровно 1/80, а при смене SL постоянная времени остаётся той же. */
-  float alpha = est_dt_s / (EST_EMA_TAU + est_dt_s);
-  if (alpha < 0.001f) alpha = 0.001f;
-  if (alpha > 0.5f)   alpha = 0.5f;          /* предохранитель: без фильтра нельзя */
-  est_u_f += ((float)u / 10.0f - est_u_f) * alpha;   /* u приходит в dV */
-  est_i_f += ((float)i_cnt - est_i_f) * alpha;
+  /* Раздельные постоянные: напряжение и ток сглаживаются независимо.
+     При равных tau (по умолчанию 355 мс) поведение совпадает с прежним. */
+  float tau_u = (float)(est_tau_u_ms ? est_tau_u_ms : 355u) / 1000.0f;
+  float tau_i = (float)(est_tau_i_ms ? est_tau_i_ms : 355u) / 1000.0f;
+  float au = est_dt_s / (tau_u + est_dt_s);
+  float ai = est_dt_s / (tau_i + est_dt_s);
+  if (au < 0.001f) au = 0.001f;
+  if (au > 0.5f)   au = 0.5f;                /* предохранитель: без фильтра нельзя */
+  if (ai < 0.001f) ai = 0.001f;
+  if (ai > 0.5f)   ai = 0.5f;
+  est_u_f += ((float)u / 10.0f - est_u_f) * au;   /* u приходит в dV */
+  est_i_f += ((float)i_cnt - est_i_f) * ai;
   float i = est_i_f / (float)I_CNT_PER_A;
   /* R обмотки растёт с температурой (медь +0.4 %/°C). Тепловая модель уже
      считает mc_r_mohm от TH_R0_MOHM; масштабируем модельный R тем же
@@ -4540,6 +4589,15 @@ static void telemetry(void)
     {
       cal_mv = (uint32_t)calc_u_dv(mc_duty, mc_i_meas);
     }
+    /* Смешение шкал в AT: если источник напряжения сменился с прошлого окна
+       (датчик выпал или вернулся в доверие), окно не учитываем — иначе kФ
+       соберётся из двух разных шкал. */
+    {
+      static uint8_t cal_src_prev = 0xFFu;
+      uint8_t cal_src = u_valid ? 1u : 0u;
+      if (cal_src_prev != 0xFFu && cal_src != cal_src_prev) cal_ok = 0u;
+      cal_src_prev = cal_src;
+    }
     int32_t  cal_iv = (mc_i_meas < 0) ? -mc_i_meas : mc_i_meas;
     if (cal_ok) cal_accum(cal_mv, (uint32_t)cal_iv, mc_rpm_meas);
     calx_step();
@@ -4581,7 +4639,12 @@ static void telemetry(void)
       "\"tl\":%u,\"ss\":%lu,\"ru\":%lu,\"rd\":%lu,\"te\":%u,\"me\":%u,\"hw\":%u,\"ad\":%lu,\"vs\":%u,"
       "\"vr\":%lu,\"rlo\":%lu,\"rhi\":%lu,\"prot\":%u,\"json\":%u,\"mv\":%lu,\"uv\":%lu,"
       /* Напряжение с AMC1311: umv — мВ на клеммах, uraw — сырая разность */
-      "\"umv\":%ld,\"uraw\":%ld,\"uok2\":%u,\"uval\":%u,\"th\":%d,\"rr\":%d,\"pl\":%d,\"thp\":%d,\"thf\":%d,\"tht\":%d,\"thi\":%lu,"
+      "\"umv\":%ld,\"uraw\":%ld,\"uok2\":%u,\"uval\":%u,"
+      /* Напряжение в шкале модели: usv — датчик (умножен на UK), ucv — формула;
+         wsv — вес датчика в слиянии, ‰; uf — сглаженное U оценщика, дВ;
+         ifs — сглаженный ток, мА; nrw — сырая оценка до ограничителя. */
+      "\"usv\":%ld,\"ucv\":%ld,\"wsv\":%u,\"uf\":%ld,\"ifs\":%ld,\"nrw\":%ld,"
+      "\"th\":%d,\"rr\":%d,\"pl\":%d,\"thp\":%d,\"thf\":%d,\"tht\":%d,\"thi\":%lu,"
       "\"ol\":%u,\"olduty\":%lu,"
       "\"tq\":%u,\"tcap\":%lu,\"tband\":%lu,\"tdz\":%lu,"
       "\"trate\":%lu,\"timax\":%lu,\"tfloor\":%lu,\"thold\":%lu,"
@@ -4615,6 +4678,9 @@ static void telemetry(void)
       (unsigned)current_prot_mode, (unsigned)json_mode,
       (unsigned long)motor_v, (unsigned long)line_voltage,
       (long)mc_u_dv * 100, (long)mc_u_raw, (unsigned)mc_u_ok, (unsigned)u_use_model,
+      (long)u_meas_scaled_dv(), (long)calc_u_dv(mc_duty, mc_i_meas),
+      (unsigned)(mc_w_sensor * 1000.0f), (long)(est_u_f * 10.0f),
+      (long)(est_i_f * 1000.0f / (float)I_CNT_PER_A), (long)est_z_rpm,
       (int)mc_temp_x10, (int)mc_r_mohm, (int)mc_p_loss,
       (int)th_pct, (int)th_hot, (int)th_eta, (unsigned long)mc_thi_pm,
       (unsigned)ol_mode, (unsigned long)ol_duty,
