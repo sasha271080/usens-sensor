@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens18"
+#define MCU_FW "30c84c5-usens19"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -2780,6 +2780,7 @@ static void process_block(const volatile uint16_t *buf)
 static int32_t est_rpm(int32_t u, int32_t i_cnt);
 static volatile int32_t est_z_rpm = 0;   /* сырая оценка модели для кросс-проверки */
 static float est_dt_s = 0.004f;   /* шаг оценки, ставится из контура */
+static void est_u_decay(void);    /* затухание U/I оценщика на выбеге */
 
 /* --- Кольцо трассировки контура (см. LoopTrace_t в mc.h) ---------------
    Пишется в конце speed_and_limits, то есть на 225 Гц. Пока идёт выгрузка,
@@ -2944,6 +2945,7 @@ static void speed_and_limits(uint32_t dt_us)
           /* SP1: без энкодера оценка «забывается» с tau 2 с (ED0) или
              0.7 с (ED1). Быстрое забывание возвращает момент раньше:
              мотор не успевает встать, цикл срыв-подхват уходит. */
+          est_u_decay();   /* не даём старому U поднимать оценку импульсами duty */
           float tau_c = mc_coast_fast ? 0.7f : 2.0f;
           int32_t dec = (int32_t)((float)mc_rpm_est * est_dt_s / tau_c);
           if (dec < 1) dec = 1;
@@ -4711,6 +4713,15 @@ static const float est_i_tab[] = { 0.55f, 0.66f, 0.93f, 1.21f, 1.51f, 1.81f, 2.1
 static const float est_k_tab[] = { 0.0097f, 0.0117f, 0.0161f, 0.0207f, 0.0250f, 0.0291f, 0.0328f, 0.0368f };
 
 static float est_u_f = 0.0f, est_i_f = 0.0f;
+
+/* На выбеге est_rpm не вызывается, и U-фильтр «замерзает» на последнем
+   значении. Редкие импульсы скважности (0.1–0.8 %) снова считали обороты
+   по старому U и поднимали оценку. Гасим фильтры на выбеге с tau ≈ 0.35 с. */
+static void est_u_decay(void)
+{
+  est_u_f *= 0.9875f;
+  est_i_f *= 0.9875f;
+}
 
 /* Сброс фильтров напряжения/тока оценщика при старте со стоянки: старые
    U и I не должны дать ложную оценку оборотов на первом такте. */
