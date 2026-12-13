@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens16"
+#define MCU_FW "30c84c5-usens17"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -481,6 +481,7 @@ static uint8_t    fast_drop = 0u;         /* подтверждение пров
 static uint8_t    fast_zero = 0u;         /* подтверждение duty = 0 */
 static uint8_t    fast_ready = 0u;        /* след зафиксирован, кольцо не пишем */
 static uint8_t    fast_hold  = 0u;        /* сколько тиков ещё отдавать */
+static uint8_t    fast_phase = 0u;        /* 0 — A, 1 — обычный, 2 — B, 3 — обычный */
 static uint8_t    fast_cool  = 0u;        /* пауза между триггерами, тики телеметрии */
 static uint8_t    fast_div   = 0u;
 static int32_t    fast_prev_i = 0;
@@ -2389,7 +2390,7 @@ static void fast_sample(void)
 
   if (fast_fill)
   {
-    if (--fast_fill == 0u) { fast_ready = 1u; fast_hold = 20u; fast_seq++; }
+    if (--fast_fill == 0u) { fast_ready = 1u; fast_hold = 24u; fast_phase = 0u; fast_seq++; }
   }
   else if (mc_inverter_on && fast_cool == 0u)
   {
@@ -5004,19 +5005,24 @@ static void telemetry(void)
         fast_trig = (uint8_t)((fast_pos + FAST_SLOTS - FAST_N + FAST_PRE) % FAST_SLOTS);
         fast_ready = 1u;
         fast_seq++;
+        fast_phase = 0u;
       }
-      fast_hold = 20u;
+      fast_hold = 24u;
       fast_cool = 30u;
     }
-    if (fast_ready && fast_hold == 0u) { fast_hold = 20u; fast_cool = 30u; }
+    if (fast_ready && fast_hold == 0u) { fast_hold = 24u; fast_cool = 30u; fast_phase = 0u; }
     if (fast_hold)
     {
-      uint8_t send_ft = ((fast_hold & 1u) == 0u) ? 1u : 0u;
+      /* Цикл из 4 тиков: A, обычный, B, обычный. Одна посылка на тик —
+         иначе ft + обычный кадр подряд перегружают UART 230400, и ftb
+         успевает перезаписаться обычным кадром до опроса панели. */
+      uint8_t phase   = (uint8_t)(fast_phase++ & 3u);
+      uint8_t send_ft = (phase == 0u || phase == 2u) ? 1u : 0u;
 
       if (send_ft)
       {
         uint8_t fcur = jsel;
-        int flen = fast_build(sbuf[fcur], (int)sizeof(sbuf[0]), (fast_hold & 1u) ? 1u : 0u);
+        int flen = fast_build(sbuf[fcur], (int)sizeof(sbuf[0]), (phase == 2u) ? 1u : 0u);
         if (flen > 0 && flen < (int)sizeof(sbuf[0]))
         {
           if (CDC_Transmit_FS((uint8_t *)sbuf[fcur], (uint16_t)flen) == USBD_OK)
@@ -5026,7 +5032,7 @@ static void telemetry(void)
       }
       if (--fast_hold == 0u) { fast_ready = 0u; fast_drop = 0u; fast_zero = 0u; }
       if (send_ft) return;
-      /* нечётный тик — ниже уходит обычный кадр, связь не рвётся */
+      /* тики 1 и 3 — ниже уходит обычный кадр, связь не рвётся */
     }
 
     if (mc_zone_dump_req) { zones_dump(); return; }
