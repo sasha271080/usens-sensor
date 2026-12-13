@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens13"
+#define MCU_FW "30c84c5-usens14"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -477,8 +477,10 @@ static uint8_t    fast_pos  = 0u;
 static uint8_t    fast_fill = 0u;         /* сколько отсчётов ещё пишем после триггера */
 static uint8_t    fast_trig = 0u;         /* индекс триггерного отсчёта */
 static uint8_t    fast_drop = 0u;         /* подтверждение провала тока */
+static uint8_t    fast_zero = 0u;         /* подтверждение duty = 0 */
 static uint8_t    fast_ready = 0u;        /* след зафиксирован, кольцо не пишем */
-static uint8_t    fast_hold  = 0u;        /* сколько кадров ещё отдавать */
+static uint8_t    fast_hold  = 0u;        /* сколько тиков ещё отдавать */
+static uint8_t    fast_cool  = 0u;        /* пауза между триггерами, тики телеметрии */
 static uint8_t    fast_div   = 0u;
 static int32_t    fast_prev_i = 0;
 static int32_t    fast_prev_duty = 0;
@@ -2391,25 +2393,33 @@ static void fast_sample(void)
   {
     if (--fast_fill == 0u) { fast_ready = 1u; fast_hold = 20u; }
   }
-  else if (mc_inverter_on)
+  else if (mc_inverter_on && fast_cool == 0u)
   {
     int32_t ai = (i < 0) ? -i : i;
     int32_t ap = (fast_prev_i < 0) ? -fast_prev_i : fast_prev_i;
 
     /* Провал тока подтверждаем двумя отсчётами подряд (~4.4 мс): одиночная
-       пульсация ШИМ не должна запускать след. Сброс скважности — сразу,
-       это и есть признак P12 (duty 0 при живом мосте). */
+       пульсация ШИМ не должна запускать след. Сброс скважности — тоже по
+       двум отсчётам: в режиме P12 duty уходит в 0 на каждом периоде, и
+       одиночный ноль иначе запускал бы след бесконечно. */
     if (ap > 500 && ai + 250 < ap)
     {
       if (fast_drop < 3u) fast_drop++;
     }
     else fast_drop = 0u;
 
-    if (fast_drop >= 2u || (fast_prev_duty >= 50 && duty == 0))
+    if (duty == 0)
+    {
+      if (fast_zero < 3u) fast_zero++;
+    }
+    else fast_zero = 0u;
+
+    if (fast_drop >= 2u || (fast_prev_duty >= 50 && fast_zero >= 2u))
     {
       fast_trig = (uint8_t)((fast_pos + FAST_SLOTS - 1u) % FAST_SLOTS);
       fast_fill = FAST_POST;
       fast_drop = 0u;
+      fast_zero = 0u;
     }
   }
   fast_prev_i = i;
@@ -4930,10 +4940,11 @@ static void telemetry(void)
 
   if (json_mode)
   {
-    /* Быстрый след срыва отдаём 20 вызовов телеметрии (~2 с): панель
-       опрашивает раз в 200–300 мс и иначе пропустит единственный кадр.
-       Обычная телеметрия на это время замолкает — осознанно. Кольцо
-       заморожено с момента готовности, покадровой перезаписи нет. */
+    /* Быстрый след срыва: 20 тиков телеметрии, но кадр ft идёт через один —
+       обычная телеметрия продолжает идти, и панель не теряет связь. Пауза
+       fast_cool (30 тиков ≈ 3 с) не даёт повторным срабатываниям в цикле
+       duty→0 запускать след непрерывно. Кольцо заморожено с готовности. */
+    if (fast_cool) fast_cool--;
     if (mc_fast_dump_req && fast_fill == 0u)
     {
       mc_fast_dump_req = 0u;
@@ -4944,20 +4955,27 @@ static void telemetry(void)
         fast_ready = 1u;
       }
       fast_hold = 20u;
+      fast_cool = 30u;
     }
-    if (fast_ready && fast_hold == 0u) fast_hold = 20u;
+    if (fast_ready && fast_hold == 0u) { fast_hold = 20u; fast_cool = 30u; }
     if (fast_hold)
     {
-      uint8_t fcur = jsel;
-      int flen = fast_build(sbuf[fcur], (int)sizeof(sbuf[0]));
-      if (flen > 0 && flen < (int)sizeof(sbuf[0]))
+      uint8_t send_ft = ((fast_hold & 1u) == 0u) ? 1u : 0u;
+
+      if (send_ft)
       {
-        if (CDC_Transmit_FS((uint8_t *)sbuf[fcur], (uint16_t)flen) == USBD_OK)
-          jsel ^= 1u;
-        mc_wifi_send(sbuf[fcur], (uint16_t)flen);
+        uint8_t fcur = jsel;
+        int flen = fast_build(sbuf[fcur], (int)sizeof(sbuf[0]));
+        if (flen > 0 && flen < (int)sizeof(sbuf[0]))
+        {
+          if (CDC_Transmit_FS((uint8_t *)sbuf[fcur], (uint16_t)flen) == USBD_OK)
+            jsel ^= 1u;
+          mc_wifi_send(sbuf[fcur], (uint16_t)flen);
+        }
       }
-      if (--fast_hold == 0u) { fast_ready = 0u; fast_drop = 0u; }
-      return;
+      if (--fast_hold == 0u) { fast_ready = 0u; fast_drop = 0u; fast_zero = 0u; }
+      if (send_ft) return;
+      /* нечётный тик — ниже уходит обычный кадр, связь не рвётся */
     }
 
     if (mc_zone_dump_req) { zones_dump(); return; }

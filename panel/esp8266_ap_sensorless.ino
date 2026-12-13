@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.74     2026-12-13      след срыва: заморозка, предыстория 8+20, флаги
+   ВЕРСИЯ ПАНЕЛИ 2.75     2026-12-13      след срыва не рвёт связь (чередование кадров, пауза 3 с)
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -157,7 +157,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.74-sens"
+#define FW_VERSION      "2.75-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -1107,7 +1107,7 @@ async function poll(){
     var h=r.headers.get('X-Stm')||'none';
     var age=parseInt(r.headers.get('X-Frame-Age')||'0',10)||0;
     var j=JSON.parse(await r.text());
-    if(j && j.ft){ window.fastRows=j.ft; var fb=$('fastBtn'); if(fb){ fb.textContent='Скачать срыв'; fb.classList.add('on'); } termLog('след срыва: '+j.ft.length+' отсч.'); return; }
+    if(j && j.ft){ window.fastRows=j.ft; var fb=$('fastBtn'); if(fb){ fb.textContent='Скачать срыв'; fb.classList.add('on'); } link(true,'STM32: онлайн'); dim(false); termLog('след срыва: '+j.ft.length+' отсч.'); return; }
     if(!j || j.rpm===undefined){
       dim(true);
       link(false, h==='stale'?('STM32: молчит '+Math.round(age/1000)+' с'):'STM32: нет кадров');

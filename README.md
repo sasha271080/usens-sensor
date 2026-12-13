@@ -46,7 +46,7 @@
 
 ## Текущее состояние
 
-- Прошивка: собрана **`30c84c5-usens13`**, `USENS_MODEL_FROM_SENSOR = 1`;
+- Прошивка: собрана **`30c84c5-usens14`**, `USENS_MODEL_FROM_SENSOR = 1`;
   в чипе на момент записи — `usens9` (перепрошить).
 - Конфиг в чипе: `UK = 1480`, `UH = 600`, `UV = 230`, `DL = 40`, `CL = 2003`
   (≈ 2.41 А), режим SP1 (модель), **`UO = 1`** (модель на формуле).
@@ -72,7 +72,7 @@
 firmware/Core/Src/mc.c        — модель, оценщик, AT, доверие датчику, защиты
 firmware/Core/Src/mc_cmd.c    — команды (UK, UH, UO, UZ, US, AT/AX/AR/AS)
 firmware/Core/Inc/mc.h        — общие объявления
-panel/esp8266_ap_sensorless.ino — панель 2.74-sens (HTML внутри)
+panel/esp8266_ap_sensorless.ino — панель 2.75-sens (HTML внутри)
 docs/                         — описание, разборы, проблемы, вопросы
 logs/                         — телеметрия (CSV)
 ```
