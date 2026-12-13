@@ -1,0 +1,15 @@
+﻿# сборка
+Debug/
+Release/
+*.elf
+*.map
+*.list
+*.bin
+*.hex
+*.o
+*.d
+# служебное
+.vscode/
+.metadata/
+Thumbs.db
+desktop.ini
