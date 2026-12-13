@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.73     2026-12-13      быстрый след срыва (кнопка «Срыв»)
+   ВЕРСИЯ ПАНЕЛИ 2.74     2026-12-13      след срыва: заморозка, предыстория 8+20, флаги
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -157,7 +157,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.73-sens"
+#define FW_VERSION      "2.74-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -1604,7 +1604,7 @@ $('csvBtn').onclick=function(){
 $('fastBtn').onclick=function(){
   if(!window.fastRows){ cmd('FT'); termLog('запрос быстрого следа срыва'); return; }
   var rows=window.fastRows;
-  var head='n,rpm,renc,duty_pm,i_cnt,iref_cnt,u_dv\n';
+  var head='n,rpm,renc,duty_pm,i_cnt,iref_cnt,u_dv,flags\n';
   var s='';
   for(var k=0;k<rows.length;k++){ s+=k+','+rows[k].join(',')+'\n'; }
   var blob=new Blob([head+s],{type:'text/csv;charset=utf-8'});

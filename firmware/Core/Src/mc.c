@@ -1,4 +1,4 @@
-﻿/**
+/**
   ******************************************************************************
   * @file    mc.c
   * @brief   Ядро контроллера ДПТ — каскадная структура управления.
@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens12"
+#define MCU_FW "30c84c5-usens13"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -462,15 +462,22 @@ static int32_t    u_sens_flt_dv = 0;      /* дВ, сглаженное знач
 static uint8_t    u_flt_init = 0u;
 
 /* --- Быстрый след срыва --------------------------------------------------
-   32 отсчёта по 8 блоков (~2.2 мс). Триггер — резкий провал тока (нагрузку
-   убрали) или сброс скважности при включённом мосте (P12). След уходит в
-   панель кадром ft и скачивается CSV-кнопкой «Срыв». */
-#define FAST_N    32u
-#define FAST_DIV   8u
-static int16_t    fast_trace[FAST_N][6];
+   36 слотов по 8 блоков (~2.2 мс). Держим 8 отсчётов предыстории и 20 после
+   триггера — в кадр уходят 28. Триггер — подтверждённый провал тока
+   (нагрузку убрали) или сброс скважности при включённом мосте (P12).
+   После триггера след ЗАМОРАЖИВАЕТСЯ: пока идёт выдача, кольцо не
+   перезаписывается, иначе панель видит скользящее окно, а не событие. */
+#define FAST_SLOTS 36u
+#define FAST_PRE    8u
+#define FAST_POST  20u
+#define FAST_N     (FAST_PRE + FAST_POST)   /* 28 в кадре */
+#define FAST_DIV    8u
+static int16_t    fast_trace[FAST_SLOTS][7];
 static uint8_t    fast_pos  = 0u;
-static uint8_t    fast_fill = 0u;         /* сколько отсчётов ещё пишем */
-static uint8_t    fast_ready = 0u;
+static uint8_t    fast_fill = 0u;         /* сколько отсчётов ещё пишем после триггера */
+static uint8_t    fast_trig = 0u;         /* индекс триггерного отсчёта */
+static uint8_t    fast_drop = 0u;         /* подтверждение провала тока */
+static uint8_t    fast_ready = 0u;        /* след зафиксирован, кольцо не пишем */
 static uint8_t    fast_hold  = 0u;        /* сколько кадров ещё отдавать */
 static uint8_t    fast_div   = 0u;
 static int32_t    fast_prev_i = 0;
@@ -2341,6 +2348,15 @@ static int16_t fast_clamp(int32_t v)
    process_block, то есть в контексте АЦП: только запись в массив. */
 static void fast_sample(void)
 {
+  /* След зафиксирован: не перезаписываем кольцо, пока панель не заберёт
+     кадр. Предыдущие значения обновляем, чтобы после разморозки не
+     сработал ложный триггер на «дырке» во времени. */
+  if (fast_ready)
+  {
+    fast_prev_i = mc_i_meas;
+    fast_prev_duty = mc_duty;
+    return;
+  }
   if (++fast_div < FAST_DIV) return;
   fast_div = 0u;
 
@@ -2354,7 +2370,22 @@ static void fast_sample(void)
   s[3] = fast_clamp(i);
   s[4] = fast_clamp(mc_i_ref);
   s[5] = fast_clamp(u_meas_scaled_dv());
-  fast_pos = (uint8_t)((fast_pos + 1u) % FAST_N);
+
+  /* Флаги одним числом: 0..3 — код аварии, бит 4 — мост включён,
+     бит 5 — датчик в доверии, бит 6 — duty = 0, бит 7 — ток у предела. */
+  {
+    int32_t fl = (int32_t)((uint8_t)mc_trip & 0x0Fu);
+    if (mc_inverter_on) fl |= 0x10;
+    if (u_valid)        fl |= 0x20;
+    if (duty == 0)      fl |= 0x40;
+    {
+      int32_t ai0 = (i < 0) ? -i : i;
+      if (current_limit_set &&
+          (uint32_t)ai0 >= (current_limit_set * 95u) / 100u) fl |= 0x80;
+    }
+    s[6] = (int16_t)fl;
+  }
+  fast_pos = (uint8_t)((fast_pos + 1u) % FAST_SLOTS);
 
   if (fast_fill)
   {
@@ -2364,12 +2395,21 @@ static void fast_sample(void)
   {
     int32_t ai = (i < 0) ? -i : i;
     int32_t ap = (fast_prev_i < 0) ? -fast_prev_i : fast_prev_i;
-    /* Нагрузку убрали: ток упал больше 0.3 А за отсчёт (~2.2 мс).
-       Сброс скважности: была рабочая, стала нулевой при включённом мосте. */
-    if ((ap > 500 && ai + 250 < ap) ||
-        (fast_prev_duty >= 50 && duty == 0))
+
+    /* Провал тока подтверждаем двумя отсчётами подряд (~4.4 мс): одиночная
+       пульсация ШИМ не должна запускать след. Сброс скважности — сразу,
+       это и есть признак P12 (duty 0 при живом мосте). */
+    if (ap > 500 && ai + 250 < ap)
     {
-      fast_fill = FAST_N - 1u;
+      if (fast_drop < 3u) fast_drop++;
+    }
+    else fast_drop = 0u;
+
+    if (fast_drop >= 2u || (fast_prev_duty >= 50 && duty == 0))
+    {
+      fast_trig = (uint8_t)((fast_pos + FAST_SLOTS - 1u) % FAST_SLOTS);
+      fast_fill = FAST_POST;
+      fast_drop = 0u;
     }
   }
   fast_prev_i = i;
@@ -4798,24 +4838,28 @@ static uint32_t usb_tx_ok     = 0u;
 static uint32_t usb_busy      = 0u;
 static uint32_t telem_fmt_over = 0u;   /* кадр не поместился в sbuf[1024] */
 
-/* Кадр быстрого следа: 32 отсчёта по 6 полей. Влезает в TELEM_FRAME_MAX
-   (~1.2 КБ). Порядок — хронологический от триггера. */
+/* Кадр быстрого следа: 28 отсчётов по 7 полей — 8 до триггера и 20 после.
+   Порядок хронологический, начало — за FAST_PRE до триггерного отсчёта. */
 static int fast_build(char *b, int cap)
 {
+  int start = (int)fast_trig - (int)FAST_PRE;
+  while (start < 0) start += (int)FAST_SLOTS;
+
   int n = snprintf(b, (size_t)cap,
-                   "{\"ftn\":%u,\"ftr\":%u,\"ft\":[",
-                   (unsigned)FAST_N, (unsigned)fast_pos);
+                   "{\"ftn\":%u,\"ftp\":%u,\"ft\":[",
+                   (unsigned)FAST_N, (unsigned)FAST_PRE);
   if (n < 0 || n >= cap) return -1;
 
   for (uint8_t k = 0; k < FAST_N; k++)
   {
-    uint8_t idx = (uint8_t)((fast_pos + k) % FAST_N);
+    uint8_t idx = (uint8_t)((start + (int)k) % (int)FAST_SLOTS);
     int m = snprintf(b + n, (size_t)(cap - n),
-                     "%s[%d,%d,%d,%d,%d,%d]",
+                     "%s[%d,%d,%d,%d,%d,%d,%d]",
                      (k ? "," : ""),
                      (int)fast_trace[idx][0], (int)fast_trace[idx][1],
                      (int)fast_trace[idx][2], (int)fast_trace[idx][3],
-                     (int)fast_trace[idx][4], (int)fast_trace[idx][5]);
+                     (int)fast_trace[idx][4], (int)fast_trace[idx][5],
+                     (int)fast_trace[idx][6]);
     if (m < 0 || n + m >= cap) return -1;
     n += m;
   }
@@ -4886,10 +4930,21 @@ static void telemetry(void)
 
   if (json_mode)
   {
-    /* Быстрый след срыва отдаём 20 кадров подряд (2 с): панель опрашивает
-       раз в 200–300 мс и иначе пропустит единственный кадр. Обычная
-       телеметрия на эти 2 с замолкает — это осознанно. */
-    if (mc_fast_dump_req) { mc_fast_dump_req = 0u; fast_hold = 20u; }
+    /* Быстрый след срыва отдаём 20 вызовов телеметрии (~2 с): панель
+       опрашивает раз в 200–300 мс и иначе пропустит единственный кадр.
+       Обычная телеметрия на это время замолкает — осознанно. Кольцо
+       заморожено с момента готовности, покадровой перезаписи нет. */
+    if (mc_fast_dump_req && fast_fill == 0u)
+    {
+      mc_fast_dump_req = 0u;
+      if (!fast_ready)
+      {
+        /* Ручной запрос без триггера: фиксируем последние 28 отсчётов. */
+        fast_trig = (uint8_t)((fast_pos + FAST_SLOTS - FAST_N + FAST_PRE) % FAST_SLOTS);
+        fast_ready = 1u;
+      }
+      fast_hold = 20u;
+    }
     if (fast_ready && fast_hold == 0u) fast_hold = 20u;
     if (fast_hold)
     {
@@ -4901,7 +4956,7 @@ static void telemetry(void)
           jsel ^= 1u;
         mc_wifi_send(sbuf[fcur], (uint16_t)flen);
       }
-      if (--fast_hold == 0u) fast_ready = 0u;
+      if (--fast_hold == 0u) { fast_ready = 0u; fast_drop = 0u; }
       return;
     }
 
