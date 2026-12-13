@@ -1,4 +1,4 @@
-﻿/**
+/**
   ******************************************************************************
   * @file    mc.c
   * @brief   Ядро контроллера ДПТ — каскадная структура управления.
@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens6"
+#define MCU_FW "30c84c5-usens7"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -2423,7 +2423,25 @@ static void process_block(const volatile uint16_t *buf)
 
       /* Дренажный счётчик: одиночные сбои не рвут доверие, реальная потеря
          снимается за ~50 мс. Мёртвый/вне диапазона — быстрее (~6.5 мс). */
-      if (in_range && live_ok)
+      /* На быстром изменении тока мгновенный отсчёт и медленный расчёт
+         расходятся — окно правдоподобия рвёт доверие десятки раз за прогон
+         (опыты 13.12). Пока ток меняется быстрее 0.25 А за блок, а также
+         200 мс после такого броска, решение о доверии не обновляем:
+         держим прежнее состояние. Это не расширяет допуски, а убирает
+         ложные срабатывания на переходных. */
+      static int32_t  u_pl_prev_i = 0;
+      static uint32_t u_pl_hold_us = 0;
+      int32_t u_di = mc_i_meas - u_pl_prev_i;
+      if (u_di < 0) u_di = -u_di;
+      u_pl_prev_i = mc_i_meas;
+      if (u_di > (I_CNT_PER_A / 4)) u_pl_hold_us = mc_us();
+      uint8_t u_hold = ((mc_us() - u_pl_hold_us) < 200000u) ? 1u : 0u;
+
+      if (u_hold)
+      {
+        /* переходный режим — доверие не меняем */
+      }
+      else if (in_range && live_ok)
       {
         if (plaus_ok) { if (u_credit < U_CR_FULL) u_credit += U_CR_UP; }
         else          { u_credit = (u_credit > U_CR_DOWN) ? (u_credit - U_CR_DOWN) : 0u; }
@@ -2600,13 +2618,17 @@ static void speed_and_limits(uint32_t dt_us)
           float duty_pct = (float)mc_duty / 10.0f;
           float amps     = (float)((mc_i_meas < 0) ? -mc_i_meas : mc_i_meas)
                            / (float)I_CNT_PER_A;
-          float qd = (duty_pct - 4.0f) / 2.0f;       /* 0 при 4 %, 1 при 6 % */
-          float qi = (amps - 0.3f) / 0.9f;           /* 0 при 0.3 А, 1 при 1.2 А */
+          /* Пороги подняты по опытам 13.12: на холостом ходу (7–9 % ШИМ)
+             датчик в мёртвой зоне и шумит на 10–20 В, поэтому до 8 % его
+             не мешаем вовсе; полный вес — с 12 % и 1.4 А. Базовой добавки
+             0.2 больше нет: на малом токе датчик не нужен. */
+          float qd = (duty_pct - 8.0f) / 4.0f;       /* 0 при 8 %, 1 при 12 % */
+          float qi = (amps - 0.8f) / 0.6f;           /* 0 при 0.8 А, 1 при 1.4 А */
           if (qd < 0.0f) qd = 0.0f;
           if (qd > 1.0f) qd = 1.0f;
           if (qi < 0.0f) qi = 0.0f;
           if (qi > 1.0f) qi = 1.0f;
-          w_t = qd * (0.2f + 0.8f * qi);
+          w_t = qd * qi;
           if (u_sens <= 0) w_t = 0.0f;   /* нет валидного отсчёта — не подмешиваем */
         }
         /* Вес меняется плавно в ОБЕ стороны: при потере датчика или переходе
@@ -4665,7 +4687,7 @@ static void telemetry(void)
       "\"iref\":%ld,\"duty\":%lu,\"trip\":%u,\"kp\":%ld,\"ki\":%ld,\"kd\":%ld,"
       "\"kpu\":%ld,\"kiu\":%ld,\"kdu\":%ld,\"kpm\":%ld,\"kdm\":%ld,"
       /* Модельный профиль и база зон: без них лог не объясняет усиления */
-      "\"mk\":%u,\"mi\":%u,\"md\":%u,\"bk\":%ld,\"bki\":%ld,\"bkd\":%ld,\"mcf\":%u,"
+      "\"mk\":%u,\"mi\":%u,\"md\":%u,\"bk\":%ld,\"bki\":%ld,\"bkd\":%ld,\"mcf\":%u,\"mt\":%u,"
       "\"cikp\":%ld,\"ciki\":%ld,\"ovr\":%lu,\"tfr\":%lu,\"uok\":%lu,\"ubs\":%lu,\"tfo\":%lu,\"esp\":%lu,\"eduty\":%lu,"
       "\"eg\":%lu,\"eok\":%lu,"
       "\"bst\":%u,\"bt\":%lu,"
@@ -4709,7 +4731,7 @@ static void telemetry(void)
       (long)kp_mul, (long)kd_mul,
       (unsigned)mc_model_kp_pm, (unsigned)mc_model_ki_pm, (unsigned)mc_model_kd_pm,
       (long)FROM_FX(kp_base_fx), (long)FROM_FX(ki_base_fx), (long)FROM_FX(kd_base_fx),
-      (unsigned)mc_model_cfg_loaded,
+      (unsigned)mc_model_cfg_loaded, (unsigned)mc_model_tab_sel,
       (long)ci_kp, (long)ci_ki, (unsigned long)adc_overrun,
       (unsigned long)telem_frames, (unsigned long)usb_tx_ok, (unsigned long)usb_busy,
       (unsigned long)telem_fmt_over,
