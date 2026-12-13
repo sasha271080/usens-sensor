@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens14"
+#define MCU_FW "30c84c5-usens15"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -467,12 +467,13 @@ static uint8_t    u_flt_init = 0u;
    (нагрузку убрали) или сброс скважности при включённом мосте (P12).
    После триггера след ЗАМОРАЖИВАЕТСЯ: пока идёт выдача, кольцо не
    перезаписывается, иначе панель видит скользящее окно, а не событие. */
-#define FAST_SLOTS 36u
-#define FAST_PRE    8u
-#define FAST_POST  20u
-#define FAST_N     (FAST_PRE + FAST_POST)   /* 28 в кадре */
-#define FAST_DIV    8u
-static int16_t    fast_trace[FAST_SLOTS][7];
+#define FAST_SLOTS 72u
+#define FAST_PRE   12u
+#define FAST_POST  60u
+#define FAST_N     (FAST_PRE + FAST_POST)   /* 72 в кадре, двумя частями */
+#define FAST_DIV   37u                      /* 37 блоков ≈ 10.1 мс, окно ~0.73 с */
+static int16_t    fast_trace[FAST_SLOTS][5];
+static uint16_t   fast_seq  = 0u;         /* номер следа для склейки частей */
 static uint8_t    fast_pos  = 0u;
 static uint8_t    fast_fill = 0u;         /* сколько отсчётов ещё пишем после триггера */
 static uint8_t    fast_trig = 0u;         /* индекс триггерного отсчёта */
@@ -2366,32 +2367,18 @@ static void fast_sample(void)
   int32_t duty = mc_duty;
   int16_t *s = fast_trace[fast_pos];
 
+  /* Пять полей: скорость модели, энкодер, скважность, ток, уставка тока.
+     Шаг 10 мс — окно 0.73 с: важнее длительность, чем минувшие 2.2 мс. */
   s[0] = fast_clamp(mc_rpm_meas);
   s[1] = fast_clamp(mc_rpm_enc);
   s[2] = fast_clamp(duty);
   s[3] = fast_clamp(i);
   s[4] = fast_clamp(mc_i_ref);
-  s[5] = fast_clamp(u_meas_scaled_dv());
-
-  /* Флаги одним числом: 0..3 — код аварии, бит 4 — мост включён,
-     бит 5 — датчик в доверии, бит 6 — duty = 0, бит 7 — ток у предела. */
-  {
-    int32_t fl = (int32_t)((uint8_t)mc_trip & 0x0Fu);
-    if (mc_inverter_on) fl |= 0x10;
-    if (u_valid)        fl |= 0x20;
-    if (duty == 0)      fl |= 0x40;
-    {
-      int32_t ai0 = (i < 0) ? -i : i;
-      if (current_limit_set &&
-          (uint32_t)ai0 >= (current_limit_set * 95u) / 100u) fl |= 0x80;
-    }
-    s[6] = (int16_t)fl;
-  }
   fast_pos = (uint8_t)((fast_pos + 1u) % FAST_SLOTS);
 
   if (fast_fill)
   {
-    if (--fast_fill == 0u) { fast_ready = 1u; fast_hold = 20u; }
+    if (--fast_fill == 0u) { fast_ready = 1u; fast_hold = 20u; fast_seq++; }
   }
   else if (mc_inverter_on && fast_cool == 0u)
   {
@@ -4848,28 +4835,30 @@ static uint32_t usb_tx_ok     = 0u;
 static uint32_t usb_busy      = 0u;
 static uint32_t telem_fmt_over = 0u;   /* кадр не поместился в sbuf[1024] */
 
-/* Кадр быстрого следа: 28 отсчётов по 7 полей — 8 до триггера и 20 после.
-   Порядок хронологический, начало — за FAST_PRE до триггерного отсчёта. */
-static int fast_build(char *b, int cap)
+/* Кадр быстрого следа: 72 отсчёта по 5 полей, двумя частями по 36.
+   Порядок хронологический, начало — за FAST_PRE до триггерного отсчёта.
+   fs — номер следа, панель по нему склеивает части и отбрасывает повторы. */
+static int fast_build(char *b, int cap, uint8_t part)
 {
+  const int half = (int)(FAST_N / 2u);
   int start = (int)fast_trig - (int)FAST_PRE;
   while (start < 0) start += (int)FAST_SLOTS;
 
   int n = snprintf(b, (size_t)cap,
-                   "{\"ftn\":%u,\"ftp\":%u,\"ft\":[",
-                   (unsigned)FAST_N, (unsigned)FAST_PRE);
+                   "{\"ftn\":%u,\"ftp\":%u,\"fs\":%u,\"%s\":[",
+                   (unsigned)FAST_N, (unsigned)FAST_PRE, (unsigned)fast_seq,
+                   (part ? "ftb" : "fta"));
   if (n < 0 || n >= cap) return -1;
 
-  for (uint8_t k = 0; k < FAST_N; k++)
+  for (int k = 0; k < half; k++)
   {
-    uint8_t idx = (uint8_t)((start + (int)k) % (int)FAST_SLOTS);
+    int idx = (start + (int)part * half + k) % (int)FAST_SLOTS;
     int m = snprintf(b + n, (size_t)(cap - n),
-                     "%s[%d,%d,%d,%d,%d,%d,%d]",
+                     "%s[%d,%d,%d,%d,%d]",
                      (k ? "," : ""),
                      (int)fast_trace[idx][0], (int)fast_trace[idx][1],
                      (int)fast_trace[idx][2], (int)fast_trace[idx][3],
-                     (int)fast_trace[idx][4], (int)fast_trace[idx][5],
-                     (int)fast_trace[idx][6]);
+                     (int)fast_trace[idx][4]);
     if (m < 0 || n + m >= cap) return -1;
     n += m;
   }
@@ -4881,7 +4870,6 @@ static int fast_build(char *b, int cap)
   }
   return n;
 }
-
 static void telemetry(void)
 {
   mc_rms = (uint32_t)sqrtf((float)mc_rms_sq);
@@ -4953,6 +4941,7 @@ static void telemetry(void)
         /* Ручной запрос без триггера: фиксируем последние 28 отсчётов. */
         fast_trig = (uint8_t)((fast_pos + FAST_SLOTS - FAST_N + FAST_PRE) % FAST_SLOTS);
         fast_ready = 1u;
+        fast_seq++;
       }
       fast_hold = 20u;
       fast_cool = 30u;
@@ -4965,7 +4954,7 @@ static void telemetry(void)
       if (send_ft)
       {
         uint8_t fcur = jsel;
-        int flen = fast_build(sbuf[fcur], (int)sizeof(sbuf[0]));
+        int flen = fast_build(sbuf[fcur], (int)sizeof(sbuf[0]), (fast_hold & 1u) ? 1u : 0u);
         if (flen > 0 && flen < (int)sizeof(sbuf[0]))
         {
           if (CDC_Transmit_FS((uint8_t *)sbuf[fcur], (uint16_t)flen) == USBD_OK)

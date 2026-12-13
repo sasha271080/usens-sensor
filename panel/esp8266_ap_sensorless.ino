@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.75     2026-12-13      след срыва не рвёт связь (чередование кадров, пауза 3 с)
+   ВЕРСИЯ ПАНЕЛИ 2.76     2026-12-13      след срыва ~0.73 с двумя частями (10 мс)
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -157,7 +157,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.75-sens"
+#define FW_VERSION      "2.76-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -1107,7 +1107,16 @@ async function poll(){
     var h=r.headers.get('X-Stm')||'none';
     var age=parseInt(r.headers.get('X-Frame-Age')||'0',10)||0;
     var j=JSON.parse(await r.text());
-    if(j && j.ft){ window.fastRows=j.ft; var fb=$('fastBtn'); if(fb){ fb.textContent='Скачать срыв'; fb.classList.add('on'); } link(true,'STM32: онлайн'); dim(false); termLog('след срыва: '+j.ft.length+' отсч.'); return; }
+    if(j && (j.fta || j.ftb)){
+      if(j.fs!==undefined && j.fs!==window.fastSeq){ window.fastSeq=j.fs; window.fastRows=[]; window.fastGotA=false; window.fastGotB=false; }
+      if(!window.fastRows) window.fastRows=[];
+      if(j.fta && !window.fastGotA){ window.fastRows=window.fastRows.concat(j.fta); window.fastGotA=true; }
+      if(j.ftb && !window.fastGotB){ window.fastRows=window.fastRows.concat(j.ftb); window.fastGotB=true; }
+      var fb=$('fastBtn'); if(fb){ fb.textContent=(window.fastGotA&&window.fastGotB)?'Скачать срыв':'Срыв'; if(window.fastGotA) fb.classList.add('on'); }
+      link(true,'STM32: онлайн'); dim(false);
+      termLog('след срыва: '+(j.fta?j.fta.length:0)+(j.ftb?('/'+j.ftb.length):'')+' отсч.');
+      return;
+    }
     if(!j || j.rpm===undefined){
       dim(true);
       link(false, h==='stale'?('STM32: молчит '+Math.round(age/1000)+' с'):'STM32: нет кадров');
@@ -1604,7 +1613,7 @@ $('csvBtn').onclick=function(){
 $('fastBtn').onclick=function(){
   if(!window.fastRows){ cmd('FT'); termLog('запрос быстрого следа срыва'); return; }
   var rows=window.fastRows;
-  var head='n,rpm,renc,duty_pm,i_cnt,iref_cnt,u_dv,flags\n';
+  var head='n,rpm,renc,duty_pm,i_cnt,iref_cnt\n';
   var s='';
   for(var k=0;k<rows.length;k++){ s+=k+','+rows[k].join(',')+'\n'; }
   var blob=new Blob([head+s],{type:'text/csv;charset=utf-8'});
