@@ -2600,10 +2600,14 @@ static void speed_and_limits(uint32_t dt_us)
         if (qi < 0.0f) qi = 0.0f;
         if (qi > 1.0f) qi = 1.0f;
         float w_t = qd * (0.2f + 0.8f * qi);
-        /* Плавно, 0.02 за вызов (~25 мс): без ступеньки при входе/потере датчика */
+        if (u_sens <= 0) w_t = 0.0f;   /* нет валидного отсчёта — не подмешиваем */
+        /* Плавно за ~25 мс: шаг считается от фактического периода контура,
+           иначе при смене SL время перехода меняется в разы. */
+        float dw = (est_dt_s > 0.0f) ? (est_dt_s / 0.025f) : 0.02f;
+        if (dw > 1.0f) dw = 1.0f;
         float w = mc_w_sensor;
-        if (w_t > w) { w += 0.02f; if (w > w_t) w = w_t; }
-        else         { w -= 0.02f; if (w < w_t) w = w_t; }
+        if (w_t > w) { w += dw; if (w > w_t) w = w_t; }
+        else         { w -= dw; if (w < w_t) w = w_t; }
         if (w < 0.0f) w = 0.0f;
         if (w > 1.0f) w = 1.0f;
         mc_w_sensor = w;
