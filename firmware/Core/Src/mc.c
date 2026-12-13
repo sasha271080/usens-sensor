@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens17"
+#define MCU_FW "30c84c5-usens18"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -487,6 +487,7 @@ static uint8_t    fast_div   = 0u;
 static int32_t    fast_prev_i = 0;
 static int32_t    fast_prev_duty = 0;
 volatile uint8_t  mc_fast_dump_req = 0u;  /* команда FT */
+volatile uint8_t  mc_coast_fast = 1u;     /* ED: 1 — быстрое забывание оценки на выбеге (0.7 с), 0 — 2 с */
 static uint8_t    u_valid     = 0u;   /* датчик в доверии (диагностика и защиты) */
 static uint8_t    u_use_model = 0u;   /* модель берет U с датчика (UO0 + доверие + UK) */
 static uint8_t    u_cal_zero  = 0u;       /* ноль откалиброван (UZ) */
@@ -2940,7 +2941,11 @@ static void speed_and_limits(uint32_t dt_us)
           mc_rpm_est = rpm_enc;
         else
         {
-          int32_t dec = (int32_t)((float)mc_rpm_est * est_dt_s / 2.0f);
+          /* SP1: без энкодера оценка «забывается» с tau 2 с (ED0) или
+             0.7 с (ED1). Быстрое забывание возвращает момент раньше:
+             мотор не успевает встать, цикл срыв-подхват уходит. */
+          float tau_c = mc_coast_fast ? 0.7f : 2.0f;
+          int32_t dec = (int32_t)((float)mc_rpm_est * est_dt_s / tau_c);
           if (dec < 1) dec = 1;
           mc_rpm_est = (mc_rpm_est > dec) ? (mc_rpm_est - dec) : 0;
         }

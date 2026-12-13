@@ -194,6 +194,8 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   if (match(buf, len, "MT", 2) && len >= 3) { if (mc_cal_busy()) return; mc_model_tab_sel = (buf[2] == '1') ? 1u : 0u; return; }
   /* FT — выдать быстрый след срыва (32 отсчёта по ~2.2 мс), кадр ft. */
   if (match(buf, len, "FT", 2)) { mc_fast_dump_req = 1u; return; }
+  /* ED0/ED1 — забывание оценки на выбеге: 0 — tau 2 с, 1 — 0.7 с. */
+  if (match(buf, len, "ED", 2) && len >= 3) { mc_coast_fast = (buf[2] == (char)0x30) ? 0u : 1u; return; }
   /* ADxxx — задержка авторазблокировки после старта, мс (0 = только UL1) */
   if (match(buf, len, "AD", 2) && parse_u32(buf, len, 2, &v)) { if (mc_cal_busy()) return; if (v >= 0 && v <= 60000) arm_delay_ms = (uint32_t)v; return; }
 
