@@ -214,6 +214,7 @@ extern volatile int32_t  u_hi_dv;        /* UH: потолок по измере
 extern volatile uint16_t est_tau_u_ms;   /* EU: постоянная времени фильтра U, мс (только RAM) */
 extern volatile uint16_t est_tau_i_ms;   /* EI: постоянная времени фильтра I, мс (только RAM) */
 extern volatile float    mc_w_sensor;    /* вес датчика в слиянии, 0…1 (диагностика) */
+extern volatile uint8_t  mc_fast_dump_req; /* FT: выдать быстрый след срыва */
 extern volatile int32_t mc_temp_x10;  /* оценка температуры обмотки, 0.1 °C */
 extern volatile int32_t mc_r_mohm;    /* оценка сопротивления обмотки, мОм */
 extern volatile int32_t mc_p_loss;    /* мощность потерь в обмотке, Вт */

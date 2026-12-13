@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.72     2026-12-13      напряжения в одной шкале, вес датчика, EU/EI, выбор таблицы kФ кнопкой
+   ВЕРСИЯ ПАНЕЛИ 2.73     2026-12-13      быстрый след срыва (кнопка «Срыв»)
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -157,7 +157,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.72-sens"
+#define FW_VERSION      "2.73-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -542,7 +542,7 @@ canvas{width:100%;height:150px;display:block}
 .ztab td:first-child{color:var(--dim);width:18px}
 .ztab input{width:100%;padding:4px 6px;font-size:12px}
 #termOut{font:11px/1.5 ui-monospace,Consolas,monospace;color:var(--dim);max-height:130px;overflow:auto;background:#0d1218;border:1px solid var(--line);border-radius:8px;padding:8px;margin-top:8px;white-space:pre-wrap}
-#csvBtn.on{background:#3a331d;border-color:var(--warn);color:var(--warn)}
+#csvBtn.on,#fastBtn.on{background:#3a331d;border-color:var(--warn);color:var(--warn)}
 .hint{color:var(--dim);font-size:12px;margin:8px 0 0}
 ul.legend{margin:6px 0 0;padding:0;list-style:none;font-size:11px;line-height:1.55;color:var(--dim)}
 ul.legend li{display:flex;gap:6px}
@@ -833,6 +833,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
         <input type="text" id="termIn" placeholder="команда, например KP300" autocomplete="off" style="flex:1 1 200px;min-width:0">
         <button class="pri" id="termGo">Отправить</button>
         <button id="csvBtn">Записать CSV</button>
+        <button id="fastBtn" title="быстрый след срыва: 32 отсчёта по ~2.2 мс">Срыв</button>
         <select id="pollRate" title="период опроса STM32" style="font:inherit;color:var(--txt);background:#1d2530;border:1px solid var(--line);border-radius:9px;padding:8px 10px">
           <option value="300">опрос 300 мс</option>
           <option value="200">опрос 200 мс</option>
@@ -1106,6 +1107,7 @@ async function poll(){
     var h=r.headers.get('X-Stm')||'none';
     var age=parseInt(r.headers.get('X-Frame-Age')||'0',10)||0;
     var j=JSON.parse(await r.text());
+    if(j && j.ft){ window.fastRows=j.ft; var fb=$('fastBtn'); if(fb){ fb.textContent='Скачать срыв'; fb.classList.add('on'); } termLog('след срыва: '+j.ft.length+' отсч.'); return; }
     if(!j || j.rpm===undefined){
       dim(true);
       link(false, h==='stale'?('STM32: молчит '+Math.round(age/1000)+' с'):'STM32: нет кадров');
@@ -1598,6 +1600,19 @@ $('csvBtn').onclick=function(){
   a.download='telemetry-'+new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')+'.csv';
   document.body.appendChild(a); a.click(); document.body.removeChild(a);
   termLog('CSV: '+csvRows.length+' строк');
+};
+$('fastBtn').onclick=function(){
+  if(!window.fastRows){ cmd('FT'); termLog('запрос быстрого следа срыва'); return; }
+  var rows=window.fastRows;
+  var head='n,rpm,renc,duty_pm,i_cnt,iref_cnt,u_dv\n';
+  var s='';
+  for(var k=0;k<rows.length;k++){ s+=k+','+rows[k].join(',')+'\n'; }
+  var blob=new Blob([head+s],{type:'text/csv;charset=utf-8'});
+  var a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download='fast-'+new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')+'.csv';
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  termLog('след срыва: '+rows.length+' строк');
 };
 $('smoothGo').onclick=function(){
   var L=[], v, i;
@@ -2451,3 +2466,6 @@ void loop()
 
   if (mdnsReady) MDNS.update();
 }
+
+
+

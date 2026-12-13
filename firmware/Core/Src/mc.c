@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens11"
+#define MCU_FW "30c84c5-usens12"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -460,6 +460,22 @@ static int32_t    u_med_buf[U_FLT_MED];
 static uint8_t    u_med_pos  = 0u;
 static int32_t    u_sens_flt_dv = 0;      /* дВ, сглаженное значение датчика */
 static uint8_t    u_flt_init = 0u;
+
+/* --- Быстрый след срыва --------------------------------------------------
+   32 отсчёта по 8 блоков (~2.2 мс). Триггер — резкий провал тока (нагрузку
+   убрали) или сброс скважности при включённом мосте (P12). След уходит в
+   панель кадром ft и скачивается CSV-кнопкой «Срыв». */
+#define FAST_N    32u
+#define FAST_DIV   8u
+static int16_t    fast_trace[FAST_N][6];
+static uint8_t    fast_pos  = 0u;
+static uint8_t    fast_fill = 0u;         /* сколько отсчётов ещё пишем */
+static uint8_t    fast_ready = 0u;
+static uint8_t    fast_hold  = 0u;        /* сколько кадров ещё отдавать */
+static uint8_t    fast_div   = 0u;
+static int32_t    fast_prev_i = 0;
+static int32_t    fast_prev_duty = 0;
+volatile uint8_t  mc_fast_dump_req = 0u;  /* команда FT */
 static uint8_t    u_valid     = 0u;   /* датчик в доверии (диагностика и защиты) */
 static uint8_t    u_use_model = 0u;   /* модель берет U с датчика (UO0 + доверие + UK) */
 static uint8_t    u_cal_zero  = 0u;       /* ноль откалиброван (UZ) */
@@ -2314,6 +2330,52 @@ static int32_t median5_copy(const int32_t *src)
   return a[2];
 }
 
+static int16_t fast_clamp(int32_t v)
+{
+  if (v > 32767)  return 32767;
+  if (v < -32768) return -32768;
+  return (int16_t)v;
+}
+
+/* Один отсчёт быстрого следа раз в FAST_DIV блоков. Вызывается из
+   process_block, то есть в контексте АЦП: только запись в массив. */
+static void fast_sample(void)
+{
+  if (++fast_div < FAST_DIV) return;
+  fast_div = 0u;
+
+  int32_t i = mc_i_meas;
+  int32_t duty = mc_duty;
+  int16_t *s = fast_trace[fast_pos];
+
+  s[0] = fast_clamp(mc_rpm_meas);
+  s[1] = fast_clamp(mc_rpm_enc);
+  s[2] = fast_clamp(duty);
+  s[3] = fast_clamp(i);
+  s[4] = fast_clamp(mc_i_ref);
+  s[5] = fast_clamp(u_meas_scaled_dv());
+  fast_pos = (uint8_t)((fast_pos + 1u) % FAST_N);
+
+  if (fast_fill)
+  {
+    if (--fast_fill == 0u) { fast_ready = 1u; fast_hold = 20u; }
+  }
+  else if (mc_inverter_on)
+  {
+    int32_t ai = (i < 0) ? -i : i;
+    int32_t ap = (fast_prev_i < 0) ? -fast_prev_i : fast_prev_i;
+    /* Нагрузку убрали: ток упал больше 0.3 А за отсчёт (~2.2 мс).
+       Сброс скважности: была рабочая, стала нулевой при включённом мосте. */
+    if ((ap > 500 && ai + 250 < ap) ||
+        (fast_prev_duty >= 50 && duty == 0))
+    {
+      fast_fill = FAST_N - 1u;
+    }
+  }
+  fast_prev_i = i;
+  fast_prev_duty = duty;
+}
+
 static void process_block(const volatile uint16_t *buf)
 {
   const uint32_t n = ADC_HALF_SETS;
@@ -2655,6 +2717,8 @@ static void process_block(const volatile uint16_t *buf)
     if (++peak_frames >= 10u) { trip_set(TRIP_PEAK); peak_frames = 0; }
   }
   else peak_frames = 0;
+
+  fast_sample();   /* быстрый след срыва: раз в 8 блоков (~2.2 мс) */
 }
 
 /* ==========================================================================
@@ -4734,6 +4798,36 @@ static uint32_t usb_tx_ok     = 0u;
 static uint32_t usb_busy      = 0u;
 static uint32_t telem_fmt_over = 0u;   /* кадр не поместился в sbuf[1024] */
 
+/* Кадр быстрого следа: 32 отсчёта по 6 полей. Влезает в TELEM_FRAME_MAX
+   (~1.2 КБ). Порядок — хронологический от триггера. */
+static int fast_build(char *b, int cap)
+{
+  int n = snprintf(b, (size_t)cap,
+                   "{\"ftn\":%u,\"ftr\":%u,\"ft\":[",
+                   (unsigned)FAST_N, (unsigned)fast_pos);
+  if (n < 0 || n >= cap) return -1;
+
+  for (uint8_t k = 0; k < FAST_N; k++)
+  {
+    uint8_t idx = (uint8_t)((fast_pos + k) % FAST_N);
+    int m = snprintf(b + n, (size_t)(cap - n),
+                     "%s[%d,%d,%d,%d,%d,%d]",
+                     (k ? "," : ""),
+                     (int)fast_trace[idx][0], (int)fast_trace[idx][1],
+                     (int)fast_trace[idx][2], (int)fast_trace[idx][3],
+                     (int)fast_trace[idx][4], (int)fast_trace[idx][5]);
+    if (m < 0 || n + m >= cap) return -1;
+    n += m;
+  }
+
+  {
+    int m = snprintf(b + n, (size_t)(cap - n), "]}\r\n");
+    if (m < 0 || n + m >= cap) return -1;
+    n += m;
+  }
+  return n;
+}
+
 static void telemetry(void)
 {
   mc_rms = (uint32_t)sqrtf((float)mc_rms_sq);
@@ -4792,6 +4886,25 @@ static void telemetry(void)
 
   if (json_mode)
   {
+    /* Быстрый след срыва отдаём 20 кадров подряд (2 с): панель опрашивает
+       раз в 200–300 мс и иначе пропустит единственный кадр. Обычная
+       телеметрия на эти 2 с замолкает — это осознанно. */
+    if (mc_fast_dump_req) { mc_fast_dump_req = 0u; fast_hold = 20u; }
+    if (fast_ready && fast_hold == 0u) fast_hold = 20u;
+    if (fast_hold)
+    {
+      uint8_t fcur = jsel;
+      int flen = fast_build(sbuf[fcur], (int)sizeof(sbuf[0]));
+      if (flen > 0 && flen < (int)sizeof(sbuf[0]))
+      {
+        if (CDC_Transmit_FS((uint8_t *)sbuf[fcur], (uint16_t)flen) == USBD_OK)
+          jsel ^= 1u;
+        mc_wifi_send(sbuf[fcur], (uint16_t)flen);
+      }
+      if (--fast_hold == 0u) fast_ready = 0u;
+      return;
+    }
+
     if (mc_zone_dump_req) { zones_dump(); return; }
     if (mc_trip_log_req)  { trip_log_dump(); return; }
 
