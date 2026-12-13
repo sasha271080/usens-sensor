@@ -1120,7 +1120,7 @@ csvRows.push([(Date.now()/1000).toFixed(2), j.rpm, j.rpm_set,
         (j.mk!==undefined?j.mk:''), (j.mi!==undefined?j.mi:''), (j.md!==undefined?j.md:''),
         (j.bk!==undefined?j.bk:''), (j.bki!==undefined?j.bki:''), (j.bkd!==undefined?j.bkd:''),
         (j.mcf!==undefined?j.mcf:''),
-        (j.umv!==undefined?(j.umv/1000).toFixed(2):''), (j.uraw!==undefined?j.uraw:''), (j.uok2!==undefined?j.uok2:''), (j.uval!==undefined?j.uval:''), (j.th!==undefined?(j.th/10).toFixed(1):''), (j.rr!==undefined?j.rr:''), (j.pl!==undefined?j.pl:''), (j.thp!==undefined?(j.thp/10).toFixed(0):''), (j.thf!==undefined?j.thf:''), (j.tht!==undefined?j.tht:''), (j.thi!==undefined?j.thi:''),
+        (j.umv!==undefined?(j.umv/1000).toFixed(2):''), (j.uraw!==undefined?j.uraw:''), (j.uok2!==undefined?j.uok2:''), (j.uval!==undefined?j.uval:''), (j.usv!==undefined?(j.usv/10).toFixed(1):''), (j.ucv!==undefined?(j.ucv/10).toFixed(1):''), (j.wsv!==undefined?j.wsv:''), (j.uf!==undefined?(j.uf/10).toFixed(1):''), (j.ifs!==undefined?j.ifs:''), (j.nrw!==undefined?j.nrw:''), (j.th!==undefined?(j.th/10).toFixed(1):''), (j.rr!==undefined?j.rr:''), (j.pl!==undefined?j.pl:''), (j.thp!==undefined?(j.thp/10).toFixed(0):''), (j.thf!==undefined?j.thf:''), (j.tht!==undefined?j.tht:''), (j.thi!==undefined?j.thi:''),
         j.eg, j.eok, j.esp, j.eduty, j.ovr,
         j.fr, j.fd, j.sl, j.ss, j.ru, j.rd, j.uv, j.bt,
         j.cikp, j.ciki,
@@ -1185,14 +1185,14 @@ function render(j){
      годится: оно в 1.48 раза меньше и давало «расхождение 40 %» на ровном
      месте. Ниже 4–5 % скважности датчик проваливается — это видно по строке.
      «Вес датчика» — сколько его подмешано к формуле в режиме UO0. */
+  var uLive=(Number(j.uok2)===1), uTrust=(Number(j.uval)===1);
   if(j.usv!==undefined && j.ucv!==undefined){
     var uS=j.usv/10, uF=j.ucv/10, dU=uS-uF;
-    $('umvV').textContent=uS.toFixed(1)+' В · '+(j.uok2?'жив':'НЕТ');
-    $('umvV').className=j.uok2?'':'v-warn';
-    $('uDif').textContent=(uF>0.5)
+    $('umvV').textContent=uS.toFixed(1)+' В · '+(uLive?'жив':'НЕТ');
+    $('umvV').className=uLive?'':'v-warn';
+    $('uDif').textContent=(uLive && uF>0.5)
       ? ((dU>=0?'+':'')+dU.toFixed(1)+' В · '+(dU*100/uF).toFixed(0)+' %')
       : '—';
-    $('uW').textContent=(j.wsv!==undefined ? ((j.wsv/10).toFixed(0)+' % · UO'+(j.uval?'0':'1')) : '—');
   } else if(j.umv!==undefined){
     var uS=j.umv/1000, uF=(j.mv||0), dU=uF-uS;
     $('umvV').textContent=uS.toFixed(1)+' В · '+(j.uok2?'жив':'НЕТ');
@@ -1201,6 +1201,8 @@ function render(j){
       ? ((dU>=0?'+':'')+dU.toFixed(1)+' В · '+(dU*100/uS).toFixed(0)+' %')
       : '—';
   }
+  /* Вес показываем всегда, независимо от наличия той или иной шкалы. */
+  $('uW').textContent=(j.wsv!==undefined ? ((j.wsv/10).toFixed(0)+' % · '+(uTrust?'UO0':'UO1')) : '—');
   setTxt('uSrc', j.uval?'датчик (UK)':'формула (duty·UV)',
          j.uval?'v-ok':'v-warn');
   /* Мощность считаем по средним: P = Uср × Iср. RMS тока даёт нагрев обмотки,

@@ -1,4 +1,4 @@
-/**
+﻿/**
   ******************************************************************************
   * @file    mc.c
   * @brief   Ядро контроллера ДПТ — каскадная структура управления.
@@ -2586,23 +2586,32 @@ static void speed_and_limits(uint32_t dt_us)
          0.3 А и ниже, 1.0 при 1.2 А и выше (на малом токе при малой скважности
          датчик проваливается — проверено логом 14-30-45). */
       int32_t u_calc = calc_u_dv(mc_duty, mc_i_meas);
-      int32_t u_target = u_calc;
-      if (u_use_model)
+      int32_t u_target;
       {
-        int32_t u_sens = u_meas_scaled_dv();
-        float duty_pct = (float)mc_duty / 10.0f;
-        float amps     = (float)((mc_i_meas < 0) ? -mc_i_meas : mc_i_meas)
-                         / (float)I_CNT_PER_A;
-        float qd = (duty_pct - 4.0f) / 2.0f;         /* 0 при 4 %, 1 при 6 % */
-        float qi = (amps - 0.3f) / 0.9f;             /* 0 при 0.3 А, 1 при 1.2 А */
-        if (qd < 0.0f) qd = 0.0f;
-        if (qd > 1.0f) qd = 1.0f;
-        if (qi < 0.0f) qi = 0.0f;
-        if (qi > 1.0f) qi = 1.0f;
-        float w_t = qd * (0.2f + 0.8f * qi);
-        if (u_sens <= 0) w_t = 0.0f;   /* нет валидного отсчёта — не подмешиваем */
-        /* Плавно за ~25 мс: шаг считается от фактического периода контура,
-           иначе при смене SL время перехода меняется в разы. */
+        /* Последнее валидное измеренное напряжение: нужно, чтобы при потере
+           датчика поправка уходила в ноль по уже известной величине, а не
+           ступенькой (см. плавный вес ниже). */
+        static int32_t u_sens_hold = 0;
+        float w_t = 0.0f;
+        if (u_use_model)
+        {
+          int32_t u_sens = u_meas_scaled_dv();
+          if (u_sens > 0) u_sens_hold = u_sens;
+          float duty_pct = (float)mc_duty / 10.0f;
+          float amps     = (float)((mc_i_meas < 0) ? -mc_i_meas : mc_i_meas)
+                           / (float)I_CNT_PER_A;
+          float qd = (duty_pct - 4.0f) / 2.0f;       /* 0 при 4 %, 1 при 6 % */
+          float qi = (amps - 0.3f) / 0.9f;           /* 0 при 0.3 А, 1 при 1.2 А */
+          if (qd < 0.0f) qd = 0.0f;
+          if (qd > 1.0f) qd = 1.0f;
+          if (qi < 0.0f) qi = 0.0f;
+          if (qi > 1.0f) qi = 1.0f;
+          w_t = qd * (0.2f + 0.8f * qi);
+          if (u_sens <= 0) w_t = 0.0f;   /* нет валидного отсчёта — не подмешиваем */
+        }
+        /* Вес меняется плавно в ОБЕ стороны: при потере датчика или переходе
+           на UO1 поправка уходит в ноль за ~25 мс, без ступеньки. Шаг от
+           фактического периода контура, иначе при смене SL время меняется. */
         float dw = (est_dt_s > 0.0f) ? (est_dt_s / 0.025f) : 0.02f;
         if (dw > 1.0f) dw = 1.0f;
         float w = mc_w_sensor;
@@ -2611,11 +2620,7 @@ static void speed_and_limits(uint32_t dt_us)
         if (w < 0.0f) w = 0.0f;
         if (w > 1.0f) w = 1.0f;
         mc_w_sensor = w;
-        u_target = u_calc + (int32_t)((float)(u_sens - u_calc) * w);
-      }
-      else
-      {
-        mc_w_sensor = 0.0f;
+        u_target = u_calc + (int32_t)((float)(u_sens_hold - u_calc) * w);
       }
       if (!u_src_init) { u_src_dv = u_target; u_src_init = 1u; }
       else             { u_src_dv += (u_target - u_src_dv) / 4; }
@@ -3439,8 +3444,10 @@ static uint8_t  cal_st;                   /* 1 = точка установивш
 static uint32_t cal_u_prev, cal_i_prev;   /* средние прошлого окна */
 static uint8_t  cal_have_prev;            /* 1 = есть прошлое окно */
 static uint8_t  cal_drift;                /* 1 = дрейф средних U/I */
+static uint8_t  cal_src_win;              /* источник U, с которым начато окно */
+static uint8_t  cal_src_mixed;            /* 1 = внутри окна источник менялся */
 
-static void cal_accum(uint32_t u, uint32_t i, int32_t w)
+static void cal_accum(uint32_t u, uint32_t i, int32_t w, uint8_t src)
 {
   uint32_t ww = (uint32_t)(w < 0 ? -w : w);
 
@@ -3451,6 +3458,12 @@ static void cal_accum(uint32_t u, uint32_t i, int32_t w)
     cal_u_lo = cal_u_hi = u;
     cal_i_lo = cal_i_hi = i;
     cal_w_lo = cal_w_hi = ww;
+    cal_src_win = src;
+    cal_src_mixed = 0u;
+  }
+  else if (src != cal_src_win)
+  {
+    cal_src_mixed = 1u;   /* окно смешало шкалы — его средние не годятся */
   }
   cal_su += u; cal_si += i; cal_sw += ww;
   if (u < cal_u_lo)  { cal_u_lo = u; }
@@ -3482,6 +3495,9 @@ static void cal_accum(uint32_t u, uint32_t i, int32_t w)
       cal_u_prev = cal_u;
       cal_i_prev = cal_i;
       cal_have_prev = 1u;
+      /* Смена источника внутри окна — точка непригодна: средние собраны
+         из двух шкал (датчик ×UK и формула). */
+      if (cal_src_mixed) st = 0u;
       cal_st = st;
     }
     cal_seq++;
@@ -4593,17 +4609,11 @@ static void telemetry(void)
     {
       cal_mv = (uint32_t)calc_u_dv(mc_duty, mc_i_meas);
     }
-    /* Смешение шкал в AT: если источник напряжения сменился с прошлого окна
-       (датчик выпал или вернулся в доверие), окно не учитываем — иначе kФ
-       соберётся из двух разных шкал. */
-    {
-      static uint8_t cal_src_prev = 0xFFu;
-      uint8_t cal_src = u_valid ? 1u : 0u;
-      if (cal_src_prev != 0xFFu && cal_src != cal_src_prev) cal_ok = 0u;
-      cal_src_prev = cal_src;
-    }
+    /* Источник напряжения передаём в окно: если он сменился ВНУТРИ окна,
+       средние окна помечаются непригодными (cal_accum → cal_st = 0).
+       Так AT не смешает шкалы «датчик ×UK» и «формула». */
     int32_t  cal_iv = (mc_i_meas < 0) ? -mc_i_meas : mc_i_meas;
-    if (cal_ok) cal_accum(cal_mv, (uint32_t)cal_iv, mc_rpm_meas);
+    if (cal_ok) cal_accum(cal_mv, (uint32_t)cal_iv, mc_rpm_meas, u_valid ? 1u : 0u);
     calx_step();
   }
 
@@ -4683,7 +4693,7 @@ static void telemetry(void)
       (unsigned long)motor_v, (unsigned long)line_voltage,
       (long)mc_u_dv * 100, (long)mc_u_raw, (unsigned)mc_u_ok, (unsigned)u_use_model,
       (long)u_meas_scaled_dv(), (long)calc_u_dv(mc_duty, mc_i_meas),
-      (unsigned)(mc_w_sensor * 1000.0f), (long)(est_u_f * 10.0f),
+      (unsigned)(mc_w_sensor * 1000.0f + 0.5f), (long)(est_u_f * 10.0f),
       (long)(est_i_f * 1000.0f / (float)I_CNT_PER_A), (long)est_z_rpm,
       (int)mc_temp_x10, (int)mc_r_mohm, (int)mc_p_loss,
       (int)th_pct, (int)th_hot, (int)th_eta, (unsigned long)mc_thi_pm,
