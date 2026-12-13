@@ -2278,7 +2278,7 @@ static void handleInfo()
   j += ",\"rst\":\"";
   j += ESP.getResetReason();
   j += "\",";
-  j += ",\"up\":";
+  j += "\"up\":";
   j += millis() / 1000u;
   j += ",\"cl\":\"";
   for (int i = 0; i < 6; i++)
