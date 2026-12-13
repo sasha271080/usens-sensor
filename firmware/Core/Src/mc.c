@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens7"
+#define MCU_FW "30c84c5-usens8"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -2257,6 +2257,38 @@ void mc_adc_full(void) { adc_seq++; if (half_ready || full_ready) adc_overrun++;
 
 static float est_kphi(float i);   /* определена ниже; нужна проверке датчика */
 
+/* --- Диагностика датчика напряжения ----------------------------------
+   Раздельно копим P и N: d = N−P (дифференциальная часть) и cm = (P+N)/2
+   (синфазная). Раз в секунду агрегаты уходят в телеметрию: средние, СКО,
+   число скачков d между блоками и насыщений каналов. Только чтение уже
+   готовых отсчётов — на контур не влияет. */
+typedef struct
+{
+  uint32_t n;
+  int64_t  sd, sd2;        /* суммы d и d^2   */
+  int64_t  scm, scm2;      /* суммы cm и cm^2 */
+  int32_t  d_lo, d_hi, cm_lo, cm_hi;
+  int32_t  d_prev;
+  uint32_t jumps, sat;
+} u_diag_t;
+
+static u_diag_t u_diag;
+static uint32_t u_diag_n, u_diag_j, u_diag_s;   /* снимок для телеметрии */
+static int32_t  u_diag_d, u_diag_ds, u_diag_c, u_diag_cs;
+
+static uint32_t isqrt64(uint64_t v)
+{
+  uint64_t r = 0u, bit = 1ULL << 62;
+  while (bit > v) bit >>= 2;
+  while (bit)
+  {
+    if (v >= r + bit) { v -= r + bit; r = (r >> 1) + bit; }
+    else              { r >>= 1; }
+    bit >>= 2;
+  }
+  return (uint32_t)r;
+}
+
 static void process_block(const volatile uint16_t *buf)
 {
   const uint32_t n = ADC_HALF_SETS;
@@ -2266,6 +2298,7 @@ static void process_block(const volatile uint16_t *buf)
   int32_t peak_raw = 0;
   int32_t u_sum = 0;
   int32_t u_min = 32767, u_max = -32768;
+  uint32_t p_sum = 0, n_sum = 0;
 
   for (uint32_t k = 0; k < n; k++)
   {
@@ -2283,6 +2316,8 @@ static void process_block(const volatile uint16_t *buf)
     {
       int32_t ru = (int32_t)buf[k * s + 5] - (int32_t)buf[k * s + 4];
       u_sum += ru;
+      p_sum += buf[k * s + 4];
+      n_sum += buf[k * s + 5];
       if (ru < u_min) u_min = ru;
       if (ru > u_max) u_max = ru;
     }
@@ -2299,6 +2334,37 @@ static void process_block(const volatile uint16_t *buf)
      Разность усреднена по блоку (≈8 периодов ШИМ 30 кГц), дальше лёгкий
      фильтр: RC на входе уже сглаживает, но фронты дают остаток. */
   mc_u_raw = u_sum / (int32_t)n;
+
+  /* --- Раздельная статистика P и N за блок (диагностика) --------------- */
+  {
+    int32_t p_avg  = (int32_t)(p_sum / n);
+    int32_t n_avg  = (int32_t)(n_sum / n);
+    int32_t d_blk  = mc_u_raw;                 /* среднее N − P за блок */
+    int32_t cm_blk = (p_avg + n_avg) / 2;      /* синфазная часть        */
+
+    if (u_diag.n == 0u)
+    {
+      u_diag.d_lo = u_diag.d_hi = d_blk;
+      u_diag.cm_lo = u_diag.cm_hi = cm_blk;
+      u_diag.d_prev = d_blk;
+    }
+    if (d_blk < u_diag.d_lo) u_diag.d_lo = d_blk;
+    if (d_blk > u_diag.d_hi) u_diag.d_hi = d_blk;
+    if (cm_blk < u_diag.cm_lo) u_diag.cm_lo = cm_blk;
+    if (cm_blk > u_diag.cm_hi) u_diag.cm_hi = cm_blk;
+    u_diag.sd  += d_blk;
+    u_diag.sd2 += (int64_t)d_blk * d_blk;
+    u_diag.scm  += cm_blk;
+    u_diag.scm2 += (int64_t)cm_blk * cm_blk;
+    {
+      int32_t jd = d_blk - u_diag.d_prev;
+      if (jd < 0) jd = -jd;
+      if (jd > 30) u_diag.jumps++;   /* >4 В между соседними блоками */
+      u_diag.d_prev = d_blk;
+    }
+    if (p_avg >= 4090 || p_avg <= 5 || n_avg >= 4090 || n_avg <= 5) u_diag.sat++;
+    u_diag.n++;
+  }
   /* Живость канала: у работающего АЦП размах внутри блока — единицы
      отсчётов шума (3–8). Залипший или отключённый вход даёт ровно ноль,
      а его du = 0 по диапазону неотличимо от настоящего 0 В на клеммах.
@@ -4608,6 +4674,25 @@ static void telemetry(void)
   mc_rms = (uint32_t)sqrtf((float)mc_rms_sq);
   thermal_tick();   /* раз в 100 мс — тепловая оценка обмотки */
 
+  /* Снимок диагностики датчика за прошедшее окно. Средние и СКО — в
+     отсчётах АЦП (1 отсчёт ≈ 0.135 В на клеммах). Окно обнуляется. */
+  if (u_diag.n > 0u)
+  {
+    uint32_t nn = u_diag.n;
+    u_diag_d = (int32_t)(u_diag.sd  / (int64_t)nn);
+    u_diag_c = (int32_t)(u_diag.scm / (int64_t)nn);
+    int64_t vd = u_diag.sd2  / (int64_t)nn - (int64_t)u_diag_d * u_diag_d;
+    int64_t vc = u_diag.scm2 / (int64_t)nn - (int64_t)u_diag_c * u_diag_c;
+    if (vd < 0) vd = 0;
+    if (vc < 0) vc = 0;
+    u_diag_ds = (int32_t)isqrt64((uint64_t)vd);
+    u_diag_cs = (int32_t)isqrt64((uint64_t)vc);
+    u_diag_n  = nn;
+    u_diag_j  = u_diag.jumps;
+    u_diag_s  = u_diag.sat;
+    memset(&u_diag, 0, sizeof(u_diag));
+  }
+
   /* Калибровка не должна зависеть от формата кадра и от выгрузок зон/лога:
      окно и автомат считаются всегда, до ветки json_mode. */
   {
@@ -4680,6 +4765,7 @@ static void telemetry(void)
          wsv — вес датчика в слиянии, ‰; uf — сглаженное U оценщика, дВ;
          ifs — сглаженный ток, мА; nrw — сырая оценка до ограничителя. */
       "\"usv\":%ld,\"ucv\":%ld,\"wsv\":%u,\"uf\":%ld,\"ifs\":%ld,\"nrw\":%ld,"
+      "\"ud\":[%ld,%lu,%ld,%lu,%lu],"
       "\"th\":%d,\"rr\":%d,\"pl\":%d,\"thp\":%d,\"thf\":%d,\"tht\":%d,\"thi\":%lu,"
       "\"ol\":%u,\"olduty\":%lu,"
       "\"tq\":%u,\"tcap\":%lu,\"tband\":%lu,\"tdz\":%lu,"
@@ -4717,6 +4803,8 @@ static void telemetry(void)
       (long)u_meas_scaled_dv(), (long)calc_u_dv(mc_duty, mc_i_meas),
       (unsigned)(mc_w_sensor * 1000.0f + 0.5f), (long)(est_u_f * 10.0f),
       (long)(est_i_f * 1000.0f / (float)I_CNT_PER_A), (long)est_z_rpm,
+      (long)u_diag_d, (unsigned long)u_diag_ds,
+      (long)u_diag_c, (unsigned long)u_diag_cs, (unsigned long)u_diag_j,
       (int)mc_temp_x10, (int)mc_r_mohm, (int)mc_p_loss,
       (int)th_pct, (int)th_hot, (int)th_eta, (unsigned long)mc_thi_pm,
       (unsigned)ol_mode, (unsigned long)ol_duty,
