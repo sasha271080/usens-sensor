@@ -1,8 +1,8 @@
-# Ревью правок `usens6`
+﻿# Ревью правок `usens6`
 
 Что это: запрос на проверку изменений, внесённых 13.12.2026 между `usens5` и
 `usens6`. Полный дифф — в сравнении коммитов:
-`https://github.com/sasha271080/usens-sensor/compare/d473124...4c6f7f3`
+`https://github.com/sasha271080/usens-sensor/compare/d473124...518d0ca`
 (файлы `firmware/Core/Src/mc.c`, `mc_cmd.c`, `firmware/Core/Inc/mc.h`,
 `panel/esp8266_ap_sensorless.ino`).
 
@@ -125,7 +125,7 @@ cal_src_prev = cal_src;
 > ## ВОПРОС (рамка)
 >
 > Проверь перечисленные изменения `usens6` (см. дифф
-> `compare/d473124...4c6f7f3`) и ответь по пунктам:
+> `compare/d473124...518d0ca`) и ответь по пунктам:
 >
 > 1. **Корректность слияния.** Формула `u = u_calc + w·(u_sens − u_calc)` с
 >    весом по скважности и току — есть ли случаи, где она даёт ступеньку,
