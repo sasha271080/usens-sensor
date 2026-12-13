@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens8"
+#define MCU_FW "30c84c5-usens9"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -2268,12 +2268,13 @@ typedef struct
   int64_t  sd, sd2;        /* суммы d и d^2   */
   int64_t  scm, scm2;      /* суммы cm и cm^2 */
   int32_t  d_lo, d_hi, cm_lo, cm_hi;
-  int32_t  d_prev;
+  int32_t  d_prev, cm_prev;
   uint32_t jumps, sat;
+  uint32_t cm_jumps;       /* скачки синфазной части */
 } u_diag_t;
 
 static u_diag_t u_diag;
-static uint32_t u_diag_n, u_diag_j, u_diag_s;   /* снимок для телеметрии */
+static uint32_t u_diag_n, u_diag_j, u_diag_s, u_diag_cj;   /* снимок для телеметрии */
 static int32_t  u_diag_d, u_diag_ds, u_diag_c, u_diag_cs;
 
 static uint32_t isqrt64(uint64_t v)
@@ -2347,6 +2348,7 @@ static void process_block(const volatile uint16_t *buf)
       u_diag.d_lo = u_diag.d_hi = d_blk;
       u_diag.cm_lo = u_diag.cm_hi = cm_blk;
       u_diag.d_prev = d_blk;
+      u_diag.cm_prev = cm_blk;
     }
     if (d_blk < u_diag.d_lo) u_diag.d_lo = d_blk;
     if (d_blk > u_diag.d_hi) u_diag.d_hi = d_blk;
@@ -2361,6 +2363,14 @@ static void process_block(const volatile uint16_t *buf)
       if (jd < 0) jd = -jd;
       if (jd > 30) u_diag.jumps++;   /* >4 В между соседними блоками */
       u_diag.d_prev = d_blk;
+    }
+    {
+      /* Скачки синфазной части: по ним видно, дёргается ли общий потенциал
+         (CMTI, земля) отдельно от дифференциальной помехи. */
+      int32_t jc = cm_blk - u_diag.cm_prev;
+      if (jc < 0) jc = -jc;
+      if (jc > 30) u_diag.cm_jumps++;
+      u_diag.cm_prev = cm_blk;
     }
     if (p_avg >= 4090 || p_avg <= 5 || n_avg >= 4090 || n_avg <= 5) u_diag.sat++;
     u_diag.n++;
@@ -2503,14 +2513,17 @@ static void process_block(const volatile uint16_t *buf)
       if (u_di > (I_CNT_PER_A / 4)) u_pl_hold_us = mc_us();
       uint8_t u_hold = ((mc_us() - u_pl_hold_us) < 200000u) ? 1u : 0u;
 
-      if (u_hold)
+      if (in_range && live_ok)
       {
-        /* переходный режим — доверие не меняем */
-      }
-      else if (in_range && live_ok)
-      {
-        if (plaus_ok) { if (u_credit < U_CR_FULL) u_credit += U_CR_UP; }
-        else          { u_credit = (u_credit > U_CR_DOWN) ? (u_credit - U_CR_DOWN) : 0u; }
+        /* На переходном по току окно правдоподобия врёт — его не проверяем.
+           Но живость и диапазон проверяются ВСЕГДА: реальный отказ датчика
+           во время броска тока должен снимать доверие сразу, а не через
+           200 мс. */
+        if (!u_hold)
+        {
+          if (plaus_ok) { if (u_credit < U_CR_FULL) u_credit += U_CR_UP; }
+          else          { u_credit = (u_credit > U_CR_DOWN) ? (u_credit - U_CR_DOWN) : 0u; }
+        }
       }
       else
       {
@@ -4690,6 +4703,7 @@ static void telemetry(void)
     u_diag_n  = nn;
     u_diag_j  = u_diag.jumps;
     u_diag_s  = u_diag.sat;
+    u_diag_cj = u_diag.cm_jumps;
     memset(&u_diag, 0, sizeof(u_diag));
   }
 
@@ -4765,7 +4779,7 @@ static void telemetry(void)
          wsv — вес датчика в слиянии, ‰; uf — сглаженное U оценщика, дВ;
          ifs — сглаженный ток, мА; nrw — сырая оценка до ограничителя. */
       "\"usv\":%ld,\"ucv\":%ld,\"wsv\":%u,\"uf\":%ld,\"ifs\":%ld,\"nrw\":%ld,"
-      "\"ud\":[%ld,%lu,%ld,%lu,%lu],"
+      "\"ud\":[%ld,%lu,%ld,%lu,%lu,%lu],"
       "\"th\":%d,\"rr\":%d,\"pl\":%d,\"thp\":%d,\"thf\":%d,\"tht\":%d,\"thi\":%lu,"
       "\"ol\":%u,\"olduty\":%lu,"
       "\"tq\":%u,\"tcap\":%lu,\"tband\":%lu,\"tdz\":%lu,"
@@ -4805,6 +4819,7 @@ static void telemetry(void)
       (long)(est_i_f * 1000.0f / (float)I_CNT_PER_A), (long)est_z_rpm,
       (long)u_diag_d, (unsigned long)u_diag_ds,
       (long)u_diag_c, (unsigned long)u_diag_cs, (unsigned long)u_diag_j,
+      (unsigned long)u_diag_cj,
       (int)mc_temp_x10, (int)mc_r_mohm, (int)mc_p_loss,
       (int)th_pct, (int)th_hot, (int)th_eta, (unsigned long)mc_thi_pm,
       (unsigned)ol_mode, (unsigned long)ol_duty,

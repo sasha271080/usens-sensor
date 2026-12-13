@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.71     2026-12-13      напряжения в одной шкале, вес датчика, EU/EI, выбор таблицы kФ кнопкой
+   ВЕРСИЯ ПАНЕЛИ 2.72     2026-12-13      напряжения в одной шкале, вес датчика, EU/EI, выбор таблицы kФ кнопкой
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -103,7 +103,7 @@ CSV-шапка/строка синхронизированы.
    2.34 главная панель восстановлена; AR показывает только свежий отчёт (X-Cal-Age).
    2.33 AP_PASS/STA_SSID вынесены из публичной копии; AR ждёт свежий отчёт.
    2.32 раздел «Автонастройка»: AT/AX/AR/AS из панели, статус и отчёт AR.
-   Открыли файл в Arduino IDE и в шапке видите 2.71 — версия свежая.
+   Открыли файл в Arduino IDE и в шапке видите 2.72 — версия свежая.
    Номер дублируется в панели: строка «диагностика» и /api/info (поле fw).
    ========================================================================== */
 
@@ -157,7 +157,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.71-sens"
+#define FW_VERSION      "2.72-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -1127,7 +1127,7 @@ csvRows.push([(Date.now()/1000).toFixed(2), j.rpm, j.rpm_set,
         (j.mk!==undefined?j.mk:''), (j.mi!==undefined?j.mi:''), (j.md!==undefined?j.md:''),
         (j.bk!==undefined?j.bk:''), (j.bki!==undefined?j.bki:''), (j.bkd!==undefined?j.bkd:''),
         (j.mcf!==undefined?j.mcf:''),
-        (j.umv!==undefined?(j.umv/1000).toFixed(2):''), (j.uraw!==undefined?j.uraw:''), (j.uok2!==undefined?j.uok2:''), (j.uval!==undefined?j.uval:''), (j.usv!==undefined?(j.usv/10).toFixed(1):''), (j.ucv!==undefined?(j.ucv/10).toFixed(1):''), (j.wsv!==undefined?j.wsv:''), (j.uf!==undefined?(j.uf/10).toFixed(1):''), (j.ifs!==undefined?j.ifs:''), (j.nrw!==undefined?j.nrw:''), (j.ud&&j.ud[0]!==undefined?j.ud[0]:''), (j.ud&&j.ud[1]!==undefined?j.ud[1]:''), (j.ud&&j.ud[2]!==undefined?j.ud[2]:''), (j.ud&&j.ud[3]!==undefined?j.ud[3]:''), (j.ud&&j.ud[4]!==undefined?j.ud[4]:''), (j.th!==undefined?(j.th/10).toFixed(1):''), (j.rr!==undefined?j.rr:''), (j.pl!==undefined?j.pl:''), (j.thp!==undefined?(j.thp/10).toFixed(0):''), (j.thf!==undefined?j.thf:''), (j.tht!==undefined?j.tht:''), (j.thi!==undefined?j.thi:''),
+        (j.umv!==undefined?(j.umv/1000).toFixed(2):''), (j.uraw!==undefined?j.uraw:''), (j.uok2!==undefined?j.uok2:''), (j.uval!==undefined?j.uval:''), (j.usv!==undefined?(j.usv/10).toFixed(1):''), (j.ucv!==undefined?(j.ucv/10).toFixed(1):''), (j.wsv!==undefined?j.wsv:''), (j.uf!==undefined?(j.uf/10).toFixed(1):''), (j.ifs!==undefined?j.ifs:''), (j.nrw!==undefined?j.nrw:''), (j.ud&&j.ud[0]!==undefined?j.ud[0]:''), (j.ud&&j.ud[1]!==undefined?j.ud[1]:''), (j.ud&&j.ud[2]!==undefined?j.ud[2]:''), (j.ud&&j.ud[3]!==undefined?j.ud[3]:''), (j.ud&&j.ud[4]!==undefined?j.ud[4]:''), (j.ud&&j.ud[5]!==undefined?j.ud[5]:''), (j.th!==undefined?(j.th/10).toFixed(1):''), (j.rr!==undefined?j.rr:''), (j.pl!==undefined?j.pl:''), (j.thp!==undefined?(j.thp/10).toFixed(0):''), (j.thf!==undefined?j.thf:''), (j.tht!==undefined?j.tht:''), (j.thi!==undefined?j.thi:''),
         j.eg, j.eok, j.esp, j.eduty, j.ovr,
         j.fr, j.fd, j.sl, j.ss, j.ru, j.rd, j.uv, j.bt,
         j.cikp, j.ciki,
@@ -1210,7 +1210,7 @@ function render(j){
   }
   /* Вес показываем всегда, независимо от наличия той или иной шкалы. */
   $('uW').textContent=(j.wsv!==undefined ? ((j.wsv/10).toFixed(0)+' % · '+(uTrust?'UO0':'UO1')) : '—');
-  $('uDiag').textContent=(j.ud&&j.ud[1]!==undefined)?((j.ud[1]*0.135).toFixed(1)+' В · скачков '+(j.ud[4]||0)):'—';
+  $('uDiag').textContent=(j.ud&&j.ud[1]!==undefined)?((j.ud[1]*0.135).toFixed(1)+' В · синф. '+(j.ud[3]*0.135).toFixed(1)+' В · скачков '+(j.ud[4]||0)+'/'+(j.ud[5]||0)):'—';
   setTxt('uSrc', j.uval?'датчик (UK)':'формула (duty·UV)',
          j.uval?'v-ok':'v-warn');
   /* Мощность считаем по средним: P = Uср × Iср. RMS тока даёт нагрев обмотки,
@@ -1590,7 +1590,7 @@ $('csvBtn').onclick=function(){
   csvOn=false;
   $('csvBtn').textContent='Записать CSV'; $('csvBtn').classList.remove('on');
   var head='t,rpm,rpm_set,renc,eq,cur_a,rms_a,duty_pct,mv,p_w,trip,'+
-           'iref_a,cl_cur_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,mk,mi,md,bk,bki,bkd,mcf,umv,uraw,uok2,uval,usv,ucv,wsv,uf,ifs,nrw,ud_d,ud_s,ud_c,ud_cs,ud_j,th,rr,pl,thp,thf,tht,thi,eg,eok,esp,eduty,ovr,'+
+           'iref_a,cl_cur_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,mk,mi,md,bk,bki,bkd,mcf,umv,uraw,uok2,uval,usv,ucv,wsv,uf,ifs,nrw,ud_d,ud_s,ud_c,ud_cs,ud_j,ud_cj,th,rr,pl,thp,thf,tht,thi,eg,eok,esp,eduty,ovr,'+
            'fr,fd,sl,ss,ru,rd,uv,bt,cikp,ciki,cl_a,cn_a,tc,tb,tz,tr,tm_a,tf_a,ts,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,uav,iav_a,wav,west,ksc,sp,st,sps,soft,ecnt,mfw,stall,stblk,stms,sthits,srsn,srtm,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,cal,cal_target_ma,calpt,calpass,calwhy,kl,cmd\n';
   var blob=new Blob([head+csvRows.join('')],{type:'text/csv;charset=utf-8'});
   var a=document.createElement('a');
