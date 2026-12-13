@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens21"
+#define MCU_FW "30c84c5-usens22"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -5121,7 +5121,6 @@ static void telemetry(void)
       "\"tg\":%ld,\"rmp\":%ld,\"rs\":%u,\"rn\":%u,\"ht\":%u,"
       "\"uav\":%lu,\"iav\":%lu,\"wav\":%lu,\"west\":%ld,\"ksc\":%lu,\"sp\":%u,\"sps\":%u,\"st\":%u,"
       "\"soft\":%lu,\"ecnt\":%u,\"mfw\":\"%s\",\"stall\":%u,\"stblk\":%u,\"stms\":%lu,\"sthits\":%lu,"
-      "\"ue\":%ld,\"uev\":%u,\"efr\":%lu,\"iov\":%lu,"
       "\"srsn\":%u,\"srtm\":%lu,"
       "\"swant\":%ld,\"sint\":%ld,\"wp\":%ld,\"ff\":%ld,\"sstk\":%lu,"
       "\"cal\":%u,\"cali\":%lu,\"calpt\":%u,\"calpass\":%u,\"calwhy\":%u,\"sok\":%u,"
@@ -5178,8 +5177,6 @@ static void telemetry(void)
       (unsigned long)soft_start, (unsigned)enc_ring_cnt, MCU_FW,
       (unsigned)sp1_stall_cond, (unsigned)sp1_stall_block,
       (unsigned long)sp1_stall_ms, (unsigned long)sp1_stall_hits,
-      (long)sp1_dbg_ue, (unsigned)sp1_dbg_uev,
-      (unsigned long)sp1_dbg_efr, (unsigned long)sp1_dbg_iov,
       (unsigned)sp1_retry_reason, (unsigned long)sp1_retry_motion_ms,
       (long)sp_want, (long)sp_integral_fx,
       (long)sp_want_pid, (long)sp_ff, (unsigned long)stack_now,
