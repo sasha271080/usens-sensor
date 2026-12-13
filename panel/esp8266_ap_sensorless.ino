@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.70     2026-12-13      напряжения в одной шкале, вес датчика, EU/EI, выбор таблицы kФ кнопкой
+   ВЕРСИЯ ПАНЕЛИ 2.71     2026-12-13      напряжения в одной шкале, вес датчика, EU/EI, выбор таблицы kФ кнопкой
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -103,7 +103,7 @@ CSV-шапка/строка синхронизированы.
    2.34 главная панель восстановлена; AR показывает только свежий отчёт (X-Cal-Age).
    2.33 AP_PASS/STA_SSID вынесены из публичной копии; AR ждёт свежий отчёт.
    2.32 раздел «Автонастройка»: AT/AX/AR/AS из панели, статус и отчёт AR.
-   Открыли файл в Arduino IDE и в шапке видите 2.70 — версия свежая.
+   Открыли файл в Arduino IDE и в шапке видите 2.71 — версия свежая.
    Номер дублируется в панели: строка «диагностика» и /api/info (поле fw).
    ========================================================================== */
 
@@ -157,7 +157,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.70-sens"
+#define FW_VERSION      "2.71-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -849,6 +849,8 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
           <button data-series="rpm">Обороты</button>
           <button data-series="cur">Ток</button>
           <button data-series="both">Оба</button>
+          <button data-series="volt">Напряжение</button>
+          <button data-series="all">Все</button>
         </div>
         <button id="pauseBtn">Пауза</button>
         <label class="sw"><input type="checkbox" id="grRun" checked><span></span></label>
@@ -861,6 +863,10 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
       <div id="wrapCur" class="chart">
         <div class="charthead"><span>Ток, А</span><b id="curNow">—</b></div>
         <canvas id="chCur"></canvas>
+      </div>
+      <div id="wrapVolt" class="chart hide">
+        <div class="charthead"><span>Напряжение, В</span><b id="voltNow">—</b></div>
+        <canvas id="chVolt"></canvas>
       </div>
       <div id="chartInfo"></div>
       <div id="log"></div>
@@ -1223,6 +1229,7 @@ function render(j){
   }
   $('rpmNow').textContent=j.rpm+' об/мин';
   $('curNow').textContent=amp.toFixed(2)+' А';
+  if($('voltNow')) $('voltNow').textContent=(j.usv!==undefined?(j.usv/10).toFixed(1)+' В':'—');
 
   /* Калибровочное окно прошивки: средние за 1 с и признак того, что режим
      установился. Нужно для снятия точек U/I/обороты при подгонке модели. */
@@ -1305,7 +1312,8 @@ function render(j){
 function pushHist(j){
   if($('grRun').checked && !lastOn) return;
   var ic=icnt(), now=Date.now();
-  hist.push({t:now, r:j.rpm, rs:j.rpm_set, a:j.cur/ic, rms:j.rms/ic});
+  hist.push({t:now, r:j.rpm, rs:j.rpm_set, a:j.cur/ic, rms:j.rms/ic,
+                uv:(j.usv!==undefined?j.usv/10:null), vc:(j.ucv!==undefined?j.ucv/10:null)});
   while(hist.length && now-hist[0].t>WIN_MS) hist.shift();
   if(!paused && now-chartT>250){ chartT=now; drawAll(); }
 }
@@ -1314,8 +1322,10 @@ function seriesSet(s){
   series=s;
   try{ localStorage.setItem('chartSeries',s); }catch(e){}
   var wr=$('wrapRpm'), wc=$('wrapCur');
-  if(wr) wr.classList.toggle('hide', s==='cur');
-  if(wc) wc.classList.toggle('hide', s==='rpm');
+  if(wr) wr.classList.toggle('hide', s==='cur' || s==='volt');
+  if(wc) wc.classList.toggle('hide', s==='rpm' || s==='volt');
+  var wv=$('wrapVolt');
+  if(wv) wv.classList.toggle('hide', !(s==='volt' || s==='all'));
   var b=document.querySelectorAll('[data-series]');
   for(var i=0;i<b.length;i++) b[i].classList.toggle('on', b[i].dataset.series===s);
   drawAll();
@@ -1331,12 +1341,13 @@ function setPause(p){
 
 function drawAll(){
   if($('grRun') && $('grRun').checked && !lastOn){
-    var cs=['chRpm','chCur'];
+    var cs=['chRpm','chCur','chVolt'];
     for(var i=0;i<cs.length;i++){ var c=$(''+cs[i]); if(c){ var g=c.getContext('2d'); g.clearRect(0,0,c.width,c.height); } }
     return;
   }
-  if(series!=='cur') drawChart('chRpm','r','rs','#39d3a4','rgba(57,211,164,.55)','об/мин',0,100);
-  if(series!=='rpm') drawChart('chCur','a',null,'#f2b73c','rgba(242,183,60,.55)','А',2,0.1);
+  if(series!=='cur' && series!=='volt') drawChart('chRpm','r','rs','#39d3a4','rgba(57,211,164,.55)','об/мин',0,100);
+  if(series!=='rpm' && series!=='volt') drawChart('chCur','a',null,'#f2b73c','rgba(242,183,60,.55)','А',2,0.1);
+  if(series==='volt' || series==='all') drawChart('chVolt','uv','vc','#7aa7ff','rgba(122,167,255,.55)','В',1,10);
 }
 
 function drawChart(id,k1,k2,col,colDash,unit,dec,minMax){
@@ -1371,8 +1382,8 @@ function drawChart(id,k1,k2,col,colDash,unit,dec,minMax){
 
   var m=minMax;
   for(var i=0;i<pts.length;i++){
-    if(pts[i][k1]>m) m=pts[i][k1];
-    if(k2 && pts[i][k2]>m) m=pts[i][k2];
+    if(pts[i][k1]!==null && pts[i][k1]!==undefined && pts[i][k1]>m) m=pts[i][k1];
+    if(k2 && pts[i][k2]!==null && pts[i][k2]!==undefined && pts[i][k2]>m) m=pts[i][k2];
   }
   m*=1.15;
 
@@ -1381,10 +1392,12 @@ function drawChart(id,k1,k2,col,colDash,unit,dec,minMax){
 
   function trace(key,color,dash){
     g.strokeStyle=color; g.lineWidth=1.6; g.setLineDash(dash?[4,3]:[]);
-    g.beginPath();
+    g.beginPath(); var started=false;
     for(var i=0;i<pts.length;i++){
-      var px=X(pts[i].t), py=Y(pts[i][key]);
-      if(i) g.lineTo(px,py); else g.moveTo(px,py);
+      var v=pts[i][key];
+      if(v===null||v===undefined){ started=false; continue; }
+      var px=X(pts[i].t), py=Y(v);
+      if(started) g.lineTo(px,py); else { g.moveTo(px,py); started=true; }
     }
     g.stroke(); g.setLineDash([]);
   }
