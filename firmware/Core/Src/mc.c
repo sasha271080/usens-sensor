@@ -1,4 +1,4 @@
-/**
+﻿/**
   ******************************************************************************
   * @file    mc.c
   * @brief   Ядро контроллера ДПТ — каскадная структура управления.
@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens10"
+#define MCU_FW "30c84c5-usens11"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -449,6 +449,17 @@ volatile uint8_t  mc_u_force_calc = 1u; /* 1 — модель всегда на 
 static int32_t    u_raw_ffx   = 0;        /* фильтр разности в Q8, чтобы не было мёртвой зоны */
 static int32_t    u_gain_uv   = 135000;   /* 0.135 В/отсчёт по номиналам делителя */
 static int32_t    u_off_cnt   = 0;
+/* Сглаживание датчика для модели: медиана пяти блоков отсекает одиночные
+   выбросы ШИМ (межканальный сдвиг P/N, наводка), EMA 40 мс снимает остаток
+   (~5 В СКО блока → ~0.8 В). Фильтр кормит шкалу модели (u_meas_scaled_dv):
+   сырое mc_u_dv остаётся для телеметрии umv и проверок. На отказе фильтр
+   держит последнее достоверное значение. */
+#define U_FLT_MED  5u
+#define U_FLT_ALPHA 28u   /* Q12: tau ~= 40 мс при блоке 273 мкс */
+static int32_t    u_med_buf[U_FLT_MED];
+static uint8_t    u_med_pos  = 0u;
+static int32_t    u_sens_flt_dv = 0;      /* дВ, сглаженное значение датчика */
+static uint8_t    u_flt_init = 0u;
 static uint8_t    u_valid     = 0u;   /* датчик в доверии (диагностика и защиты) */
 static uint8_t    u_use_model = 0u;   /* модель берет U с датчика (UO0 + доверие + UK) */
 static uint8_t    u_cal_zero  = 0u;       /* ноль откалиброван (UZ) */
@@ -650,8 +661,9 @@ volatile int32_t  u_hi_dv    = 600;
    и модель, и кросс-проверка SP2 обязаны видеть одно и то же. */
 static int32_t u_meas_scaled_dv(void)
 {
-  if (u_scale_pm == 0u) return mc_u_dv;
-  return (int32_t)(((int64_t)mc_u_dv * (int64_t)u_scale_pm) / 1000LL);
+  int32_t u = u_flt_init ? u_sens_flt_dv : mc_u_dv;
+  if (u_scale_pm == 0u) return u;
+  return (int32_t)(((int64_t)u * (int64_t)u_scale_pm) / 1000LL);
 }
 
 /* --- Расчётное напряжение клемм для модели (UO1) -------------------------
@@ -2290,6 +2302,18 @@ static uint32_t isqrt64(uint64_t v)
   return (uint32_t)r;
 }
 
+/* Медиана пяти: копия, чтобы не портить кольцевой буфер. */
+static int32_t median5_copy(const int32_t *src)
+{
+  int32_t a[5];
+  int i, j;
+  for (i = 0; i < 5; i++) a[i] = src[i];
+  for (i = 0; i < 4; i++)
+    for (j = i + 1; j < 5; j++)
+      if (a[j] < a[i]) { int32_t t = a[i]; a[i] = a[j]; a[j] = t; }
+  return a[2];
+}
+
 static void process_block(const volatile uint16_t *buf)
 {
   const uint32_t n = ADC_HALF_SETS;
@@ -2416,6 +2440,29 @@ static void process_block(const volatile uint16_t *buf)
     if (mc_rpm_enc > 100 || mc_rpm_enc < -100)
     {
       if (mc_u_dv < 50 && mc_u_dv > -50) in_range = 0u;   /* |U| < 0.5 В */
+    }
+
+    /* Сглаживание для модели (медиана 5 + EMA 40 мс). Кормится только
+       достоверными отсчётами: на отказе фильтр держит последнее значение,
+       чтобы не тащить в модель fail-safe −2.5 В или клиппинг. */
+    if (in_range)
+    {
+      u_med_buf[u_med_pos] = mc_u_dv;
+      u_med_pos = (uint8_t)((u_med_pos + 1u) % U_FLT_MED);
+      int32_t m5 = median5_copy(u_med_buf);
+      if (u_flt_init)
+      {
+        u_sens_flt_dv += (int32_t)(((int64_t)m5 - (int64_t)u_sens_flt_dv) *
+                                   (int64_t)U_FLT_ALPHA >> 12);
+      }
+      else
+      {
+        int i;
+        for (i = 0; i < 5; i++) u_med_buf[i] = m5;   /* заполнить буфер первым */
+        u_med_pos = 0u;
+        u_sens_flt_dv = m5;
+        u_flt_init = 1u;
+      }
     }
 
     /* Живость канала: размах АЦП. RC 4.7 мкФ давит пульсации, поэтому
