@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.76     2026-12-13      след срыва ~0.73 с двумя частями (10 мс)
+   ВЕРСИЯ ПАНЕЛИ 2.77     2026-12-13      детектор стопа: свежесть ЭДС/энкодера, поля ue/uev/efr/iov
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -157,7 +157,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.76-sens"
+#define FW_VERSION      "2.77-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -1145,7 +1145,7 @@ csvRows.push([(Date.now()/1000).toFixed(2), j.rpm, j.rpm_set,
         (j.cls/ic0).toFixed(2), (j.cn/ic0).toFixed(2),
         j.tcap, j.tband, j.tdz, j.trate,
         (j.timax/ic0).toFixed(2), (j.tfloor/ic0).toFixed(2), j.thold,
-        j.kp, j.ki, j.kd, (j.tqp!==undefined?j.tqp:''), lastUp, (j.on_sw!==undefined?j.on_sw:''), (j.tg!==undefined?j.tg:''), (j.rmp!==undefined?j.rmp:''), (j.rs!==undefined?j.rs:''), (j.rn!==undefined?j.rn:''), (j.ht!==undefined?j.ht:''), (j.uav!==undefined?j.uav:''), (j.uav!==undefined?(j.iav/ic0).toFixed(2):''), (j.wav!==undefined?j.wav:''), (j.west!==undefined?j.west:''), (j.ksc!==undefined?(j.ksc/1000).toFixed(3):''), (j.sp!==undefined?j.sp:''), (j.st!==undefined?j.st:''), (j.sps!==undefined?j.sps:''), (j.soft!==undefined?j.soft:''), (j.ecnt!==undefined?j.ecnt:''), csvq(j.mfw||''), (j.stall!==undefined?j.stall:''), (j.stblk!==undefined?j.stblk:''), (j.stms!==undefined?j.stms:''), (j.sthits!==undefined?j.sthits:''), (j.srsn!==undefined?j.srsn:''), (j.srtm!==undefined?j.srtm:''), (j.swant!==undefined?(j.swant/ic0).toFixed(3):''), (j.sint!==undefined?j.sint:''), (j.wp!==undefined?(j.wp/ic0).toFixed(3):''), (j.ff!==undefined?(j.ff/ic0).toFixed(3):''), (j.tfr!==undefined?j.tfr:''), (j.uok!==undefined?j.uok:''), (j.ubs!==undefined?j.ubs:''), (j.wtx!==undefined?j.wtx:''), (j.wdr!==undefined?j.wdr:''), (j.cal!==undefined?j.cal:''), (j.cali!==undefined?j.cali:''), (j.calpt!==undefined?j.calpt:''), (j.calpass!==undefined?j.calpass:''), (j.calwhy!==undefined?j.calwhy:''), csvq(j.kl||''), csvq(lastCl)].join(',')+'\n');
+        j.kp, j.ki, j.kd, (j.tqp!==undefined?j.tqp:''), lastUp, (j.on_sw!==undefined?j.on_sw:''), (j.tg!==undefined?j.tg:''), (j.rmp!==undefined?j.rmp:''), (j.rs!==undefined?j.rs:''), (j.rn!==undefined?j.rn:''), (j.ht!==undefined?j.ht:''), (j.uav!==undefined?j.uav:''), (j.uav!==undefined?(j.iav/ic0).toFixed(2):''), (j.wav!==undefined?j.wav:''), (j.west!==undefined?j.west:''), (j.ksc!==undefined?(j.ksc/1000).toFixed(3):''), (j.sp!==undefined?j.sp:''), (j.st!==undefined?j.st:''), (j.sps!==undefined?j.sps:''), (j.soft!==undefined?j.soft:''), (j.ecnt!==undefined?j.ecnt:''), csvq(j.mfw||''), (j.stall!==undefined?j.stall:''), (j.stblk!==undefined?j.stblk:''), (j.stms!==undefined?j.stms:''), (j.sthits!==undefined?j.sthits:''), (j.ue!==undefined?j.ue:''), (j.uev!==undefined?j.uev:''), (j.efr!==undefined?j.efr:''), (j.iov!==undefined?j.iov:''), (j.srsn!==undefined?j.srsn:''), (j.srtm!==undefined?j.srtm:''), (j.swant!==undefined?(j.swant/ic0).toFixed(3):''), (j.sint!==undefined?j.sint:''), (j.wp!==undefined?(j.wp/ic0).toFixed(3):''), (j.ff!==undefined?(j.ff/ic0).toFixed(3):''), (j.tfr!==undefined?j.tfr:''), (j.uok!==undefined?j.uok:''), (j.ubs!==undefined?j.ubs:''), (j.wtx!==undefined?j.wtx:''), (j.wdr!==undefined?j.wdr:''), (j.cal!==undefined?j.cal:''), (j.cali!==undefined?j.cali:''), (j.calpt!==undefined?j.calpt:''), (j.calpass!==undefined?j.calpass:''), (j.calwhy!==undefined?j.calwhy:''), csvq(j.kl||''), csvq(lastCl)].join(',')+'\n');
     }
     if(h==='ok'){ link(true,'STM32: онлайн'); dim(false); pushHist(j); }
     else { link(false,'STM32: молчит '+Math.round(age/1000)+' с'); dim(true); }
@@ -1602,7 +1602,7 @@ $('csvBtn').onclick=function(){
   $('csvBtn').textContent='Записать CSV'; $('csvBtn').classList.remove('on');
   var head='t,rpm,rpm_set,renc,eq,cur_a,rms_a,duty_pct,mv,p_w,trip,'+
            'iref_a,cl_cur_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,mk,mi,md,bk,bki,bkd,mcf,umv,uraw,uok2,uval,usv,ucv,wsv,uf,ifs,nrw,ud_d,ud_s,ud_c,ud_cs,ud_j,ud_cj,th,rr,pl,thp,thf,tht,thi,eg,eok,esp,eduty,ovr,'+
-           'fr,fd,sl,ss,ru,rd,uv,bt,cikp,ciki,cl_a,cn_a,tc,tb,tz,tr,tm_a,tf_a,ts,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,uav,iav_a,wav,west,ksc,sp,st,sps,soft,ecnt,mfw,stall,stblk,stms,sthits,srsn,srtm,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,cal,cal_target_ma,calpt,calpass,calwhy,kl,cmd\n';
+           'fr,fd,sl,ss,ru,rd,uv,bt,cikp,ciki,cl_a,cn_a,tc,tb,tz,tr,tm_a,tf_a,ts,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,uav,iav_a,wav,west,ksc,sp,st,sps,soft,ecnt,mfw,stall,stblk,stms,sthits,ue,uev,efr,iov,srsn,srtm,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,cal,cal_target_ma,calpt,calpass,calwhy,kl,cmd\n';
   var blob=new Blob([head+csvRows.join('')],{type:'text/csv;charset=utf-8'});
   var a=document.createElement('a');
   a.href=URL.createObjectURL(blob);

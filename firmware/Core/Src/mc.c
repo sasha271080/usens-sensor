@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens15"
+#define MCU_FW "30c84c5-usens16"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -1445,8 +1445,8 @@ static void gains_update(int32_t rpm)
 #define SP1_STALL_ENC_RPM     30      /* энкодер ниже — вал стоит */
 #define SP1_STALL_DUTY        45      /* duty ниже (промилле) — мост закрыт */
 #define SP1_STALL_I_CNT       200     /* |ток| ниже (~0.24 А) — момента нет */
-#define SP1_STALL_EMF_DV      10      /* |umv| ниже 1 В — ЭДС нет */
-#define SP1_STALL_VETO_DV     15      /* |umv| выше 1.5 В — вал точно крутится */
+#define SP1_STALL_EMF_DV      20      /* |umv| ниже 2 В — уверенно нет ЭДС (стенд) */
+#define SP1_STALL_VETO_DV     30      /* |umv| выше 3 В — вал точно крутится */
 #define SP1_STALL_US          400000u /* выдержка противоречия, мкс */
 
 /* --- SP1: одна попытка восстановления после «тихого» стола ------------
@@ -1619,6 +1619,17 @@ static volatile uint16_t sp1_stall_block = 0u;
 static volatile uint32_t sp1_stall_ms    = 0u;
 static volatile uint32_t sp1_stall_hits  = 0u;
 static uint32_t          sp1_stall_us    = 0u;
+static uint32_t          sp1_blk_since   = 0u;   /* начало шумной просадки условия */
+static uint32_t          sp1_enc_prev_total = 0u;
+static uint32_t          sp1_enc_prev_us    = 0u;
+static uint32_t          sp1_i_over_us      = 0u;  /* ток выше порога — с какого времени */
+static uint32_t          u_last_ok_us       = 0u;  /* последний достоверный блок датчика */
+static int32_t           u_emf_fast_dv      = 0;   /* короткий EMA для veto движения */
+static uint8_t           u_emf_fast_init    = 0u;
+static volatile int32_t  sp1_dbg_ue   = 0;
+static volatile uint8_t  sp1_dbg_uev  = 0u;
+static volatile uint32_t sp1_dbg_efr  = 0u;
+static volatile uint32_t sp1_dbg_iov  = 0u;
 
 /* Одна попытка восстановления SP1: 0 — нет, 1 — активна, 2 — неудача. */
 enum { SP1_RETRY_IDLE = 0, SP1_RETRY_ACTIVE = 1, SP1_RETRY_FAILED = 2 };
@@ -2546,6 +2557,7 @@ static void process_block(const volatile uint16_t *buf)
        чтобы не тащить в модель fail-safe −2.5 В или клиппинг. */
     if (in_range)
     {
+      u_last_ok_us = mc_us();   /* свежесть для детектора стопа */
       u_med_buf[u_med_pos] = mc_u_dv;
       u_med_pos = (uint8_t)((u_med_pos + 1u) % U_FLT_MED);
       int32_t m5 = median5_copy(u_med_buf);
@@ -3363,16 +3375,45 @@ static void speed_and_limits(uint32_t dt_us)
   }
   else
   {
+    uint32_t now_us = mc_us();
     int32_t enc_abs = (mc_rpm_enc < 0) ? -mc_rpm_enc : mc_rpm_enc;
     int32_t i_abs   = (mc_i_meas  < 0) ? -mc_i_meas  : mc_i_meas;
-    int32_t u_abs   = (mc_u_dv    < 0) ? -mc_u_dv    : mc_u_dv;
-    uint8_t enc_stall  = (enc_ring_cnt >= 2u && enc_abs < SP1_STALL_ENC_RPM) ? 1u : 0u;
-    uint8_t emf_stall  = (mc_u_ok && u_abs < SP1_STALL_EMF_DV) ? 1u : 0u;
-    uint8_t emf_moving = (u_abs > SP1_STALL_VETO_DV) ? 1u : 0u;
+
+    /* Короткий EMA сырого датчика (~9 мс на такте контура) — только для
+       veto движения. Медиана+EMA 40 мс слишком инерционна для этого. */
+    if (u_emf_fast_init) u_emf_fast_dv += ((int32_t)mc_u_dv - u_emf_fast_dv) / 3;
+    else { u_emf_fast_dv = mc_u_dv; u_emf_fast_init = 1u; }
+
+    int32_t uf_abs = (u_sens_flt_dv < 0) ? -u_sens_flt_dv : u_sens_flt_dv;
+    int32_t ua_abs = (u_emf_fast_dv < 0) ? -u_emf_fast_dv : u_emf_fast_dv;
+
+    /* Достоверность: датчик в доверии и последний достоверный блок не старше
+       50 мс. Устаревшее/недостоверное — «неизвестно», не «стоп». */
+    uint8_t u_fresh = (mc_u_ok && (now_us - u_last_ok_us) < 50000u) ? 1u : 0u;
+
+    /* Свежесть энкодера: время с последнего нового принятого периода. */
+    if (enc_good_total != sp1_enc_prev_total)
+    { sp1_enc_prev_total = enc_good_total; sp1_enc_prev_us = now_us; }
+    uint8_t enc_stall = (enc_ring_cnt >= 2u && enc_abs < SP1_STALL_ENC_RPM &&
+                         (now_us - sp1_enc_prev_us) > 200000u) ? 1u : 0u;
+
+    uint8_t emf_stall  = (u_fresh && uf_abs < SP1_STALL_EMF_DV) ? 1u : 0u;
+    uint8_t emf_moving = (u_fresh && ua_abs > SP1_STALL_VETO_DV) ? 1u : 0u;
+
+    /* Ток выше порога дольше 30 мс — только тогда блокирует подтверждение. */
+    if (i_abs >= (int32_t)SP1_STALL_I_CNT)
+    { if (sp1_i_over_us == 0u) sp1_i_over_us = now_us; }
+    else sp1_i_over_us = 0u;
+    uint8_t i_block = (sp1_i_over_us && (now_us - sp1_i_over_us) > 30000u) ? 1u : 0u;
+
     uint8_t cancel = (!mc_inverter_on || ol_mode || tq_mode ||
                       mc_pot_raw < 50u || mc_trip != TRIP_NONE) ? 1u : 0u;
     uint16_t blk = 0u;
-    uint32_t now_us;
+
+    sp1_dbg_ue  = u_emf_fast_dv;
+    sp1_dbg_uev = u_fresh;
+    sp1_dbg_efr = (now_us - sp1_enc_prev_us) / 1000u;
+    sp1_dbg_iov = sp1_i_over_us ? (now_us - sp1_i_over_us) / 1000u : 0u;
     int32_t kick_i = (int32_t)((current_limit * SP1_RETRY_I_NUM) / SP1_RETRY_I_DEN);
 
     if (cancel && sp1_retry_state == SP1_RETRY_ACTIVE)
@@ -3471,24 +3512,50 @@ static void speed_and_limits(uint32_t dt_us)
     else
     {
       /* IDLE: обычный детектор, затем одна попытка восстановления. */
-      if (!mc_inverter_on)                                     blk |= (1u << 1);
-      if (ol_mode)                                             blk |= (1u << 2);
-      if (tq_mode)                                             blk |= (1u << 3);
-      if (soft_start < (uint32_t)PWM_MAX)                      blk |= (1u << 4);
-      if (mc_rpm_set < (int32_t)MC_SP1_MIN_RPM)                blk |= (1u << 5);
-      if (mc_rpm_meas <= SP1_STALL_HI_RPM)                     blk |= (1u << 6);
-      if (mc_duty >= (uint32_t)SP1_STALL_DUTY)                 blk |= (1u << 7);
-      if (i_abs >= (int32_t)SP1_STALL_I_CNT)                   blk |= (1u << 8);
-      /* Для автоповтора нужны ОБА признака: энкодер и ЭДС. */
-      if (!(enc_stall && emf_stall))                           blk |= (1u << 9);
-      if (emf_moving)                                          blk |= (1u << 10);
-
-      sp1_stall_block = blk;
-      sp1_stall_cond  = (blk == 0u) ? 1u : 0u;
-
-      if (!cancel && blk == 0u)
+      /* Жёсткие блокиры отменяют подтверждение сразу. Шумные (ток 8 и
+         «ЭДС не подтверждена» 9) допускают просадку до 20 мс. */
+      uint16_t hard = 0u, soft = 0u;
+      if (!mc_inverter_on)                                     hard |= (1u << 1);
+      if (ol_mode)                                             hard |= (1u << 2);
+      if (tq_mode)                                             hard |= (1u << 3);
+      if (soft_start < (uint32_t)PWM_MAX)                      hard |= (1u << 4);
+      if (mc_rpm_set < (int32_t)MC_SP1_MIN_RPM)                hard |= (1u << 5);
+      if (mc_rpm_meas <= SP1_STALL_HI_RPM)                     hard |= (1u << 6);
+      if (mc_duty >= (uint32_t)SP1_STALL_DUTY)                 hard |= (1u << 7);
+      if (i_block)                                             hard |= (1u << 8);
+      if (!(enc_stall && emf_stall))
       {
-        now_us = mc_us();
+        if (!u_fresh || !enc_stall) hard |= (1u << 9);   /* датчик/энкодер против */
+        else                        soft |= (1u << 9);   /* ЭДС в серой зоне */
+      }
+      if (emf_moving)                                          hard |= (1u << 10);
+
+      blk = (uint16_t)(hard | soft);
+      sp1_stall_block = blk;
+      sp1_stall_cond  = (hard == 0u) ? 1u : 0u;
+
+      if (hard || cancel)
+      {
+        sp1_stall_us  = 0u;
+        sp1_stall_ms  = 0u;
+        sp1_blk_since = 0u;
+      }
+      else if (soft)
+      {
+        if (sp1_blk_since == 0u) sp1_blk_since = now_us;
+        if ((now_us - sp1_blk_since) > 20000u)
+        {
+          sp1_stall_us = 0u;
+          sp1_stall_ms = 0u;
+        }
+        else if (sp1_stall_us != 0u)
+        {
+          sp1_stall_ms = (now_us - sp1_stall_us) / 1000u;
+        }
+      }
+      else
+      {
+        sp1_blk_since = 0u;
         if (sp1_stall_us == 0u) sp1_stall_us = now_us;
         sp1_stall_ms = (now_us - sp1_stall_us) / 1000u;
         if ((now_us - sp1_stall_us) > SP1_STALL_US &&
@@ -3508,11 +3575,6 @@ static void speed_and_limits(uint32_t dt_us)
           sp1_stall_us         = 0u;
           sp1_stall_ms         = 0u;
         }
-      }
-      else
-      {
-        sp1_stall_us = 0u;
-        sp1_stall_ms = 0u;
       }
     }
   }
@@ -5023,6 +5085,7 @@ static void telemetry(void)
       "\"tg\":%ld,\"rmp\":%ld,\"rs\":%u,\"rn\":%u,\"ht\":%u,"
       "\"uav\":%lu,\"iav\":%lu,\"wav\":%lu,\"west\":%ld,\"ksc\":%lu,\"sp\":%u,\"sps\":%u,\"st\":%u,"
       "\"soft\":%lu,\"ecnt\":%u,\"mfw\":\"%s\",\"stall\":%u,\"stblk\":%u,\"stms\":%lu,\"sthits\":%lu,"
+      "\"ue\":%ld,\"uev\":%u,\"efr\":%lu,\"iov\":%lu,"
       "\"srsn\":%u,\"srtm\":%lu,"
       "\"swant\":%ld,\"sint\":%ld,\"wp\":%ld,\"ff\":%ld,\"sstk\":%lu,"
       "\"cal\":%u,\"cali\":%lu,\"calpt\":%u,\"calpass\":%u,\"calwhy\":%u,\"sok\":%u,"
@@ -5079,6 +5142,8 @@ static void telemetry(void)
       (unsigned long)soft_start, (unsigned)enc_ring_cnt, MCU_FW,
       (unsigned)sp1_stall_cond, (unsigned)sp1_stall_block,
       (unsigned long)sp1_stall_ms, (unsigned long)sp1_stall_hits,
+      (long)sp1_dbg_ue, (unsigned)sp1_dbg_uev,
+      (unsigned long)sp1_dbg_efr, (unsigned long)sp1_dbg_iov,
       (unsigned)sp1_retry_reason, (unsigned long)sp1_retry_motion_ms,
       (long)sp_want, (long)sp_integral_fx,
       (long)sp_want_pid, (long)sp_ff, (unsigned long)stack_now,
