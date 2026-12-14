@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens32"
+#define MCU_FW "30c84c5-usens33"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -6141,7 +6141,12 @@ void mc_task(void)
          На стоянке модель слепа (west=0), ПИД медленно набирает ток; пока
          оценка ненаблюдаема, держим ток трогания. Выше SP1_KICK_RPM —
          отпускаем, дальше штатный ПИД. Энкодер не участвует. */
-      if (spd_src == 1u)
+      /* Подхват не должен работать, пока автомат намеренно гасит
+         обороты: иначе он «тыркает» током и не даёт валу встать. */
+      if (spd_src == 1u &&
+          sp1_hunt_state != SP1_HUNT_DECEL &&
+          sp1_hunt_state != SP1_HUNT_WAIT_STOP &&
+          sp1_hunt_state != SP1_HUNT_LOCKOUT)
       {
         static uint32_t kick_us   = 0u;
         static uint8_t  kick_hold = 0u;
