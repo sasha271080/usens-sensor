@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens24"
+#define MCU_FW "30c84c5-usens25"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -1422,7 +1422,14 @@ static void gains_update(int32_t rpm)
    в ноль: иначе при сбросе нагрузки контур не успевает снять напряжение,
    и мотор «газует» по инерции до тысяч об/мин. */
 #define RPM_OVER_OK 150
-#define RPM_OVER_HYST 100   /* выход из перелёта ниже set+100 (гистерезис 50) */
+#define RPM_OVER_HYST 100   /* SP2: выход из перелёта ниже set+100 */
+#define RPM_OVER_RELEASE 150 /* SP1: тяга возвращается ниже set-150 */
+#define SP1_COAST_D_DEFAULT 600u
+#define SP1_COAST_D_MIN     300u
+#define SP1_COAST_D_MAX    1500u
+#define SP1_COAST_WINDOW_US 100000u
+#define SP1_COAST_FLOOR_RPM 300
+#define SP1_COAST_FLOOR_TAU_US 2000000u
 
 /* --- Чистая модель SP1: старт, пол и бэкстоп -------------------------- */
 #define MC_SP1_MIN_RPM 400      /* ниже — только SP2/SP0 */
@@ -2787,6 +2794,81 @@ static void est_u_decay(void);    /* затухание U/I оценщика н�
    потому что нужны и в ветке выбега (затухание и bumpless-вход). */
 static float est_u_f = 0.0f, est_i_f = 0.0f;
 
+/* --- SP1: линейный выбег при срезе по перелёту -------------------------
+   В срезе мост закрыт, ЭДС не измеряется, а экспоненциальное забывание
+   (ED0/ED1) уводит оценку от реальной скорости: контур возвращает момент
+   раньше времени и получает новый перелёт. Поэтому в срезе оценка убывает
+   линейно со скоростью выбега D; D уточняется по энкодеру — он здесь
+   только индикатор, в контур не входит. Ниже 300 об/мин — экспоненциальный
+   пол с tau 2 с. */
+static uint8_t  rpm_over_latch = 0u;
+static uint8_t  sp1_est_source = 0u;  /* 0 модель, 1 D, 2 D обучен, 3 пол, 4 энкодер, 5 ED */
+static uint8_t  sp1_coast_active = 0u;
+static uint16_t sp1_coast_d_rpm_s = SP1_COAST_D_DEFAULT;
+static uint8_t  sp1_coast_d_adapted = 0u;
+static uint32_t sp1_coast_sample_us = 0u;
+static int32_t  sp1_coast_enc_prev = 0;
+static uint32_t sp1_coast_edges_prev = 0u;
+static uint32_t sp1_coast_frac = 0u;
+
+static void sp1_coast_reset(void)
+{
+  sp1_coast_active = 0u;
+  sp1_coast_sample_us = 0u;
+  sp1_coast_frac = 0u;
+}
+
+static void sp1_coast_step(uint32_t dt_us)
+{
+  sp1_coast_active = 1u;
+  uint32_t now_us = mc_us();
+  if (sp1_coast_sample_us == 0u)
+  {
+    sp1_coast_sample_us = now_us;
+    sp1_coast_enc_prev = mc_rpm_enc;
+    sp1_coast_edges_prev = enc_good_total;
+  }
+  else if ((uint32_t)(now_us - sp1_coast_sample_us) >= SP1_COAST_WINDOW_US)
+  {
+    uint32_t elapsed = now_us - sp1_coast_sample_us;
+    if (enc_ring_cnt >= 2u && enc_good_total != sp1_coast_edges_prev)
+    {
+      int64_t drpm = (int64_t)sp1_coast_enc_prev - (int64_t)mc_rpm_enc;
+      int64_t d = (drpm * 1000000LL) / (int64_t)elapsed;
+      if (d >= (int64_t)SP1_COAST_D_MIN && d <= (int64_t)SP1_COAST_D_MAX)
+      {
+        int32_t delta = (int32_t)d - (int32_t)sp1_coast_d_rpm_s;
+        int32_t adj = delta / 4;
+        if (adj == 0 && delta != 0) adj = (delta > 0) ? 1 : -1;
+        sp1_coast_d_rpm_s = (uint16_t)((int32_t)sp1_coast_d_rpm_s + adj);
+        sp1_coast_d_adapted = 1u;
+      }
+    }
+    sp1_coast_sample_us = now_us;
+    sp1_coast_enc_prev = mc_rpm_enc;
+    sp1_coast_edges_prev = enc_good_total;
+  }
+
+  if (mc_rpm_est > SP1_COAST_FLOOR_RPM)
+  {
+    uint32_t n = (uint32_t)sp1_coast_d_rpm_s * dt_us + sp1_coast_frac;
+    uint32_t dec = n / 1000000u;
+    sp1_coast_frac = n % 1000000u;
+    if (dec >= (uint32_t)(mc_rpm_est - SP1_COAST_FLOOR_RPM))
+    { mc_rpm_est = SP1_COAST_FLOOR_RPM; sp1_coast_frac = 0u; }
+    else mc_rpm_est -= (int32_t)dec;
+    sp1_est_source = sp1_coast_d_adapted ? 2u : 1u;
+  }
+  else
+  {
+    uint32_t n = (uint32_t)mc_rpm_est * dt_us + sp1_coast_frac;
+    uint32_t dec = n / SP1_COAST_FLOOR_TAU_US;
+    sp1_coast_frac = n % SP1_COAST_FLOOR_TAU_US;
+    mc_rpm_est = (mc_rpm_est > (int32_t)dec) ? mc_rpm_est - (int32_t)dec : 0;
+    sp1_est_source = 3u;
+  }
+}
+
 
 /* --- Кольцо трассировки контура (см. LoopTrace_t в mc.h) ---------------
    Пишется в конце speed_and_limits, то есть на 225 Гц. Пока идёт выгрузка,
@@ -2909,7 +2991,13 @@ static void speed_and_limits(uint32_t dt_us)
                           mc_i_ref > 0 && mc_i_meas > 0) ? 1u : 0u;
       if (motoring)
       {
-
+        sp1_est_source = 0u;
+        if (spd_src == 1u && sp1_coast_active)
+        {
+          est_u_f = (float)ue / 10.0f;
+          est_i_f = (float)ie;
+        }
+        sp1_coast_reset();
         int32_t ne = est_rpm((int32_t)ue, ie);
         static uint32_t blind_us = 0;
         if (ne > 0)                          /* наблюдаемая оценка есть */
@@ -2946,17 +3034,29 @@ static void speed_and_limits(uint32_t dt_us)
         int32_t lim = w / 4 + 100;      /* выбег плавный: скачок — это импульс */
         if (spd_src != 1u && rpm_enc != 0 && ecnt >= 2u &&
             rpm_enc - w <= lim && w - rpm_enc <= lim)
+        {
           mc_rpm_est = rpm_enc;
+          sp1_est_source = 4u;
+          sp1_coast_reset();
+        }
+        else if (spd_src == 1u && mc_inverter_on && rpm_over_latch &&
+                 mc_rpm_set >= MC_SP1_MIN_RPM && !ol_mode && !tq_mode)
+        {
+          /* Срез по перелёту: линейный выбег вместо забывания. */
+          sp1_coast_step(dt_us);
+        }
         else
         {
-          /* SP1: без энкодера оценка «забывается» с tau 2 с (ED0) или
-             0.7 с (ED1). Быстрое забывание возвращает момент раньше:
-             мотор не успевает встать, цикл срыв-подхват уходит. */
+          /* ED1 — только при выключенном инверторе; при включённом мосте
+             (вне среза) держим прежнее ED0, чтобы оценка не падала. */
           est_u_decay();   /* не даём старому U поднимать оценку импульсами duty */
-          float tau_c = mc_coast_fast ? 0.7f : 2.0f;
+          float tau_c = (mc_coast_fast &&
+                         (spd_src != 1u || !mc_inverter_on)) ? 0.7f : 2.0f;
           int32_t dec = (int32_t)((float)mc_rpm_est * est_dt_s / tau_c);
           if (dec < 1) dec = 1;
           mc_rpm_est = (mc_rpm_est > dec) ? (mc_rpm_est - dec) : 0;
+          sp1_est_source = 5u;
+          sp1_coast_reset();
         }
       }
       if (mc_rpm_est < 0) mc_rpm_est = 0;
@@ -5143,7 +5243,8 @@ static void telemetry(void)
       "\"wtx\":%lu,\"wdr\":%lu,\"wrx\":%lu,\"won\":%u,"
       "\"nc\":%u,\"nt\":%lu,\"nm\":%lu,"
       "\"tg\":%ld,\"rmp\":%ld,\"rs\":%u,\"rn\":%u,\"ht\":%u,"
-      "\"uav\":%lu,\"iav\":%lu,\"wav\":%lu,\"west\":%ld,\"ksc\":%lu,\"sp\":%u,\"sps\":%u,\"st\":%u,"
+      "\"uav\":%lu,\"iav\":%lu,\"wav\":%lu,\"west\":%ld,\"cut\":%u,\"dec\":%u,\"es\":%u,"
+      "\"ksc\":%lu,\"sp\":%u,\"sps\":%u,\"st\":%u,"
       "\"soft\":%lu,\"ecnt\":%u,\"mfw\":\"%s\",\"stall\":%u,\"stblk\":%u,\"stms\":%lu,\"sthits\":%lu,"
       "\"srsn\":%u,\"srtm\":%lu,"
       "\"swant\":%ld,\"sint\":%ld,\"wp\":%ld,\"ff\":%ld,\"sstk\":%lu,"
@@ -5197,6 +5298,8 @@ static void telemetry(void)
       (unsigned)nc_en, (unsigned long)nc_thr, (unsigned long)nc_mul,
       (long)rpm_target, (long)rpm_ramp, (unsigned)rst_src, (unsigned)rst_cnt, (unsigned)hw_cnt,
       (unsigned long)cal_u, (unsigned long)cal_i, (unsigned long)cal_w, (long)west,
+      (unsigned)((spd_src == 1u && rpm_over_latch) ? 1u : 0u),
+      (unsigned)sp1_coast_d_rpm_s, (unsigned)sp1_est_source,
       (unsigned long)(est_scale * 1000.0f), (unsigned)spd_act, (unsigned)spd_src, (unsigned)cal_st,
       (unsigned long)soft_start, (unsigned)enc_ring_cnt, MCU_FW,
       (unsigned)sp1_stall_cond, (unsigned)sp1_stall_block,
@@ -5768,14 +5871,21 @@ void mc_task(void)
          до нуля. Тянем её вниз ускоренным шагом slew: напряжение снимается
          быстро, но плавно. Гистерезис входа/выхода убирает пилу
          «сбросил-разогнал». */
-      static uint8_t over_latch = 0u;
-      if (!mc_inverter_on) over_latch = 0u;
+      if (!mc_inverter_on) rpm_over_latch = 0u;
       else if (spd_act)
       {
-        if (mc_rpm_meas > mc_rpm_set + RPM_OVER_OK)   over_latch = 1u;
-        if (mc_rpm_meas < mc_rpm_set + RPM_OVER_HYST) over_latch = 0u;
+        if (mc_rpm_meas > mc_rpm_set + RPM_OVER_OK) rpm_over_latch = 1u;
+        if (spd_src == 1u)
+        {
+          /* SP1: возврат тяги только ниже set-150 — иначе снова перелёт. */
+          if (mc_rpm_set < MC_SP1_MIN_RPM ||
+              mc_rpm_meas < mc_rpm_set - RPM_OVER_RELEASE)
+            rpm_over_latch = 0u;
+        }
+        else if (mc_rpm_meas < mc_rpm_set + RPM_OVER_HYST)
+          rpm_over_latch = 0u;
       }
-      if (spd_act && mc_inverter_on && over_latch)
+      if (spd_act && mc_inverter_on && rpm_over_latch)
       {
         i_ref_slew -= (int32_t)I_REF_SLEW_MAX * 2;
         if (i_ref_slew < 0) i_ref_slew = 0;
