@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens25"
+#define MCU_FW "30c84c5-usens26"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -1424,6 +1424,13 @@ static void gains_update(int32_t rpm)
 #define RPM_OVER_OK 150
 #define RPM_OVER_HYST 100   /* SP2: выход из перелёта ниже set+100 */
 #define RPM_OVER_RELEASE 150 /* SP1: тяга возвращается ниже set-150 */
+/* SP1: мягкий подход и срез с упреждением на 1800+ об/мин. */
+#define SP1_APPROACH_MIN_RPM        1800
+#define SP1_APPROACH_BASE_CNT        250   /* ~0.30 А */
+#define SP1_APPROACH_SLOPE_CNT_RPM     4   /* ~0.0048 А/об/мин */
+#define SP1_OVER_LEAD_US          100000u /* 100 мс */
+#define SP1_OVER_RATE_MAX          2000   /* об/мин/с */
+#define SP1_OVER_RELEASE_HIGH        75   /* set-75 для 1800+ */
 #define SP1_COAST_D_DEFAULT 600u
 #define SP1_COAST_D_MIN     300u
 #define SP1_COAST_D_MAX    1500u
@@ -1493,9 +1500,38 @@ static int32_t speed_err_dz(int32_t sp, int32_t meas)
   return err;
 }
 
+static uint8_t rpm_over_latch = 0u;
+static int32_t sp1_meas_prev = 0;
+static int32_t sp1_dmeas_rpm_s = 0;
+static uint8_t sp1_rate_valid = 0u;
+
 static int32_t speed_loop(int32_t sp, int32_t meas, int32_t i_max, uint32_t dt_us)
 {
   int32_t err = speed_err_dz(sp, meas);
+
+  /* Скорость изменения оценки: нужна для среза с упреждением. */
+  if (spd_src == 1u && spd_act && dt_us > 0u)
+  {
+    if (!sp1_rate_valid)
+    {
+      sp1_meas_prev = meas;
+      sp1_dmeas_rpm_s = 0;
+      sp1_rate_valid = 1u;
+    }
+    else
+    {
+      int64_t rate = ((int64_t)(meas - sp1_meas_prev) * 1000000LL) / (int64_t)dt_us;
+      if (rate >  (int64_t)SP1_OVER_RATE_MAX) rate =  (int64_t)SP1_OVER_RATE_MAX;
+      if (rate < -(int64_t)SP1_OVER_RATE_MAX) rate = -(int64_t)SP1_OVER_RATE_MAX;
+      sp1_meas_prev = meas;
+      sp1_dmeas_rpm_s += ((int32_t)rate - sp1_dmeas_rpm_s) / 4;
+    }
+  }
+  else
+  {
+    sp1_rate_valid = 0u;
+    sp1_dmeas_rpm_s = 0;
+  }
 
   /* Ошибка для П- и Д-составляющих ограничена SPEED_ERR_CLAMP.
      Сбой энкодера даёт на один отсчёт ошибку в тысячи об/мин, и ПИД честно
@@ -1542,16 +1578,32 @@ static int32_t speed_loop(int32_t sp, int32_t meas, int32_t i_max, uint32_t dt_u
     if (d_term < -dlim) d_term = -dlim;
   }
 
-  int32_t out     = p_term + i_term + d_term;
+  int32_t pd_term = p_term + d_term;
+
+  /* На 1800+ об/мин ограничиваем только добавку P+D около задания.
+     Интегратор остаётся базовым моментом для компенсации нагрузки. */
+  if (spd_src == 1u && sp >= SP1_APPROACH_MIN_RPM && err >= 0)
+  {
+    int32_t available = i_max - i_term;
+    if (available < 0) available = 0;
+
+    int64_t boost = (int64_t)SP1_APPROACH_BASE_CNT +
+                    (int64_t)SP1_APPROACH_SLOPE_CNT_RPM * (int64_t)err;
+    if (boost > (int64_t)available) boost = (int64_t)available;
+    if (pd_term > (int32_t)boost) pd_term = (int32_t)boost;
+  }
+
+  int32_t out     = i_term + pd_term;
   int32_t out_sat = clamp(out, 0, i_max);
 
-  if ((out == out_sat) ||
+  if (!(spd_src == 1u && rpm_over_latch && err > 0) &&
+      ((out == out_sat) ||
       (out > out_sat && err < 0) ||
       (out < out_sat && err > 0) ||
       /* Разрядка при отрицательном клипе выхода: без этих условий интегратор
          замирал на уровне |p_term|, и остаточный момент тянул перелёт. */
       (err < 0 && sp_integral_fx > 0) ||
-      (err > 0 && sp_integral_fx < 0))
+      (err > 0 && sp_integral_fx < 0)))
   {
     /* интеграл в [об/мин * мс]. Внешний контур вызывается РАЗ в
        speed_loop_div блоков АЦП, и в speed_loop() передаётся реальный
@@ -2801,7 +2853,6 @@ static float est_u_f = 0.0f, est_i_f = 0.0f;
    линейно со скоростью выбега D; D уточняется по энкодеру — он здесь
    только индикатор, в контур не входит. Ниже 300 об/мин — экспоненциальный
    пол с tau 2 с. */
-static uint8_t  rpm_over_latch = 0u;
 static uint8_t  sp1_est_source = 0u;  /* 0 модель, 1 D, 2 D обучен, 3 пол, 4 энкодер, 5 ED */
 static uint8_t  sp1_coast_active = 0u;
 static uint16_t sp1_coast_d_rpm_s = SP1_COAST_D_DEFAULT;
@@ -5874,12 +5925,26 @@ void mc_task(void)
       if (!mc_inverter_on) rpm_over_latch = 0u;
       else if (spd_act)
       {
-        if (mc_rpm_meas > mc_rpm_set + RPM_OVER_OK) rpm_over_latch = 1u;
-        if (spd_src == 1u)
+        /* Вход — по прогнозу (оценка + производная·Tlead), выход — по
+           фактической оценке, когда она уже не растёт. */
+        int32_t trip_rpm = mc_rpm_meas;
+        if (spd_src == 1u && mc_rpm_set >= SP1_APPROACH_MIN_RPM &&
+            sp1_dmeas_rpm_s > 0)
+          trip_rpm += (int32_t)(((int64_t)sp1_dmeas_rpm_s *
+                                (int64_t)SP1_OVER_LEAD_US) / 1000000LL);
+
+        if (spd_src == 1u && mc_rpm_set < MC_SP1_MIN_RPM)
+          rpm_over_latch = 0u;
+        else if (!rpm_over_latch)
         {
-          /* SP1: возврат тяги только ниже set-150 — иначе снова перелёт. */
-          if (mc_rpm_set < MC_SP1_MIN_RPM ||
-              mc_rpm_meas < mc_rpm_set - RPM_OVER_RELEASE)
+          if (trip_rpm > mc_rpm_set + RPM_OVER_OK) rpm_over_latch = 1u;
+        }
+        else if (spd_src == 1u)
+        {
+          int32_t release = (mc_rpm_set >= SP1_APPROACH_MIN_RPM)
+                          ? SP1_OVER_RELEASE_HIGH : RPM_OVER_RELEASE;
+          if (mc_rpm_meas < mc_rpm_set - release &&
+              (mc_rpm_set < SP1_APPROACH_MIN_RPM || sp1_dmeas_rpm_s <= 0))
             rpm_over_latch = 0u;
         }
         else if (mc_rpm_meas < mc_rpm_set + RPM_OVER_HYST)
