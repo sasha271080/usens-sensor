@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.85     2026-12-14      HV: запоминание галочки и повторная отправка HV1 после перезапуска
+   ВЕРСИЯ ПАНЕЛИ 2.86     2026-12-14      HV: подтверждение включения по кадру cfg, статус в сообщении
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -157,7 +157,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.85-sens"
+#define FW_VERSION      "2.86-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -1778,6 +1778,7 @@ function modLbl(id,out){ var r=$(id),o=$(out); if(!r||!o) return;
   var f=function(){ o.textContent=r.value; if(id==='eiR'){ o.style.color=(Number(r.value)<300)?'#ff6b6b':''; } };
   r.oninput=f; r.addEventListener('input',function(){ modDirty=true; }); f(); }
 modLbl('euR','euV'); modLbl('eiR','eiV'); modLbl('ukR','ukV'); modLbl('uhR','uhV'); modLbl('clR','clV');
+var hvPend=false;
 function modAsk(){ window.cfg=null; window.cfgT=0; window.cfgAsk=Date.now(); return cmd('CG'); }
 window.modFreeze=function(on){
   ['ukR','uhR','clR','mtS','uoS','modBase','modBal','modFast','modReset'].forEach(function(id){
@@ -1788,6 +1789,11 @@ window.modFreeze=function(on){
 };
 window.onCfg=function(c){
   window.cfg=c; window.cfgT=Date.now(); window.clRaw=c.cl;
+  if(c.hv!==undefined){
+    $('hvChk').checked=!!c.hv;
+    if(hvPend){ hvPend=false;
+      $('modMsg').textContent='HV подтверждён прошивкой: '+(c.hv?'вкл':'выкл'); }
+  }
   if(modDirty) return;
   $('euR').value=c.eu; $('eiR').value=c.ei; $('ukR').value=c.uk; $('uhR').value=c.uh;
   $('clR').value=(c.cl/834).toFixed(2);
@@ -1850,12 +1856,13 @@ $('modBal').onclick=function(){ modProf(300,300,'0'); };
 $('modFast').onclick=function(){ if(confirm('250/250/ED1 ускоряет реакцию и может вызвать болтанку. Заполнить ползунки?')) modProf(250,250,'1'); };
 $('modReset').onclick=function(){ modProf(355,355,'1'); $('ukR').value=1480; $('uhR').value=600; $('clR').value=2.40; $('mtS').value='0'; $('uoS').value='1';
   ['euR','eiR','ukR','uhR','clR'].forEach(function(id){ var e=$(id); if(e) e.dispatchEvent(new Event('input')); }); modDirty=true; };
-$('hvChk').onchange=function(){ window.cfg=null;
+$('hvChk').onchange=function(){ window.cfg=null; hvPend=true;
   try{ localStorage.setItem('hv',this.checked?'1':'0'); }catch(e){}
   cmd(this.checked?'HV1':'HV0');
-  $('modMsg').textContent=this.checked?'HV1: при раскачке стоп и повторный пуск':'HV0: автомат выключен'; };
+  $('modMsg').textContent=(this.checked?'HV1 отправлен':'HV0 отправлен')+' — проверяю по кадру…';
+  setTimeout(modAsk,400); };
 try{ if(localStorage.getItem('hv')==='1') $('hvChk').checked=true; }catch(e){}
-if($('hvChk').checked){ cmd('HV1'); }
+if($('hvChk').checked){ cmd('HV1'); hvPend=true; setTimeout(modAsk,600); }
 
 poll(); info(); drawAll();
 window.addEventListener('resize',drawAll);
