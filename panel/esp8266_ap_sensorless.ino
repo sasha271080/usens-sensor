@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.80     2026-12-14      «Модель»: сверка через кадр cfg, блокировка на ходу, CL в амперах
+   ВЕРСИЯ ПАНЕЛИ 2.81     2026-12-14      «Модель»: обработчики ползунков на основной странице, мелкий шаг
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -157,7 +157,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.80-sens"
+#define FW_VERSION      "2.81-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -809,15 +809,15 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
       <h2>Модель: фильтры и шкала</h2>
       <div class="modgrid">
         <label class="f">EU, мс <b id="euV">355</b>
-          <input type="range" id="euR" min="200" max="500" step="25" value="355"></label>
+          <input type="range" id="euR" min="200" max="500" step="5" value="355"></label>
         <label class="f">EI, мс <b id="eiV">355</b>
-          <input type="range" id="eiR" min="200" max="500" step="25" value="355"></label>
+          <input type="range" id="eiR" min="200" max="500" step="5" value="355"></label>
         <label class="f">UK, ‰ <b id="ukV">1480</b>
-          <input type="range" id="ukR" min="1300" max="1700" step="20" value="1480"></label>
+          <input type="range" id="ukR" min="1300" max="1700" step="5" value="1480"></label>
         <label class="f">UH, дВ <b id="uhV">600</b>
-          <input type="range" id="uhR" min="400" max="800" step="25" value="600"></label>
+          <input type="range" id="uhR" min="400" max="800" step="5" value="600"></label>
         <label class="f" title="ограничение тока; менять только на остановленном моторе">CL, А <b id="clV">2.40</b>
-          <input type="range" id="clR" min="1" max="3" step="0.05" value="2.4"></label>
+          <input type="range" id="clR" min="1" max="3" step="0.01" value="2.4"></label>
         <label class="f">ED
           <select id="edS" style="width:100%"><option value="0">ED0 — 2 с</option><option value="1" selected>ED1 — 0.7 с</option></select></label>
         <label class="f">MT
@@ -1171,6 +1171,8 @@ async function poll(){
       return;
     }
     st=j; render(j);
+    if(window.modFreeze) window.modFreeze(j.on);
+    if($('modInd')) $('modInd').textContent='west '+modFmt(j.west,0)+' · wsv '+modFmt(j.wsv,0)+' · uf '+modFmt(j.uf,1)+' · ifs '+modFmt(j.ifs,0)+' · nrw '+modFmt(j.nrw,0)+' · sint '+modFmt(j.sint,0);
     if($('calSt')&&j.cal!==undefined){ $('calSt').textContent='калибровка: '+j.cal+' · точка '+(j.calpt!==undefined?j.calpt:'—')+' · цель '+(j.cali!==undefined?j.cali:'—')+' мА'+(j.calpass?' · PASS':'')+' · ток '+(j.cur!==undefined?(j.cur/icnt()).toFixed(2):'—')+' А'+(j.calwhy?' · why '+j.calwhy:'')+(j.sok?' · AS сохранено':''); }
     if(csvOn && csvRows.length<20000){
       var ic0=icnt();
@@ -1765,6 +1767,63 @@ $('pollRate').addEventListener('change',function(){
   pollTimer=setInterval(poll,pollMs);
 });
 setInterval(info,5000);
+function modFmt(v,d){return (v===undefined||v===null||isNaN(v))?'—':Number(v).toFixed(d)}
+/* --- Блок «Модель» ---------------------------------------------------- */
+function modLbl(id,out){ var r=$(id),o=$(out); if(!r||!o) return;
+  var f=function(){ o.textContent=r.value; if(id==='eiR'){ o.style.color=(Number(r.value)<300)?'#ff6b6b':''; } };
+  r.oninput=f; f(); }
+modLbl('euR','euV'); modLbl('eiR','eiV'); modLbl('ukR','ukV'); modLbl('uhR','uhV'); modLbl('clR','clV');
+window.modFreeze=function(on){
+  ['ukR','uhR','clR','mtS','uoS','modBase','modBal','modFast','modReset'].forEach(function(id){
+    var e=$(id); if(e) e.disabled=!!on; });
+  var m=$('modMsg'); if(m && on) m.textContent='мотор вращается: доступны только EU/EI/ED';
+};
+window.onCfg=function(c){
+  $('euR').value=c.eu; $('eiR').value=c.ei; $('ukR').value=c.uk; $('uhR').value=c.uh;
+  $('clR').value=(c.cl/834).toFixed(2);
+  $('edS').value=c.ed; $('mtS').value=c.mt; $('uoS').value=c.uo;
+  ['euR','eiR','ukR','uhR','clR'].forEach(function(id){ var e=$(id); if(e) e.dispatchEvent(new Event('input')); });
+  window.cfg=c;
+};
+async function modApply(){
+  var eu=+$('euR').value, ei=+$('eiR').value;
+  var uk=+$('ukR').value, uh=+$('uhR').value;
+  var cl=Math.round((+$('clR').value)*834);
+  var ed=$('edS').value, mt=$('mtS').value, uo=$('uoS').value;
+  var on=!!(st&&st.on);
+  var list=['EU'+eu,'EI'+ei,'ED'+ed];
+  if(!on) list=list.concat(['UK'+uk,'UH'+uh,'CL'+cl,'MT'+mt,'UO'+uo]);
+  window.cfg=null;
+  $('modMsg').textContent='отправляю: '+list.join(' ');
+  for(var i=0;i<list.length;i++){ await cmd(list[i]); await new Promise(function(r){setTimeout(r,80)}); }
+  await cmd('CF');
+  setTimeout(modVerify,800);
+}
+function modVerify(){
+  var c=window.cfg;
+  if(!c){ $('modMsg').textContent='нет кадра cfg — не подтверждено'; return; }
+  var bad=[];
+  if(c.eu!==+$('euR').value) bad.push('EU');
+  if(c.ei!==+$('eiR').value) bad.push('EI');
+  if(Math.abs(c.uk-+$('ukR').value)>20) bad.push('UK');
+  if(Math.abs(c.uh-+$('uhR').value)>25) bad.push('UH');
+  if(Math.abs(c.cl-Math.round((+$('clR').value)*834))>42) bad.push('CL');
+  if(String(c.ed)!==$('edS').value) bad.push('ED');
+  if(String(c.mt)!==$('mtS').value) bad.push('MT');
+  if(String(c.uo)!==$('uoS').value) bad.push('UO');
+  $('modMsg').textContent = bad.length ? ('не подтверждено: '+bad.join(', ')+' — повторите') : 'подтверждено прошивкой';
+}
+function modProf(eu,ei,ed){ $('euR').value=eu; $('eiR').value=ei; $('edS').value=ed;
+  $('euR').dispatchEvent(new Event('input')); $('eiR').dispatchEvent(new Event('input'));
+  $('modMsg').textContent='профиль применён к ползункам — нажмите «Применить»'; }
+$('modGo').onclick=modApply;
+$('modBase').onclick=function(){ modProf(355,355,'1'); };
+$('modBal').onclick=function(){ modProf(300,300,'0'); };
+$('modFast').onclick=function(){ if(confirm('250/250/ED1 ускоряет реакцию и может вызвать болтанку. Заполнить ползунки?')) modProf(250,250,'1'); };
+$('modReset').onclick=function(){ modProf(355,355,'1'); $('ukR').value=1480; $('uhR').value=600; $('clR').value=2.40; $('mtS').value='0'; $('uoS').value='1';
+  ['euR','eiR','ukR','uhR','clR'].forEach(function(id){ var e=$(id); if(e) e.dispatchEvent(new Event('input')); }); };
+cmd('CF');
+
 poll(); info(); drawAll();
 window.addEventListener('resize',drawAll);
 </script>
@@ -2198,63 +2257,7 @@ $('mdel').onclick=function(){ var n=$('msel').value; if(!n)return; if(!confirm('
 mselFill();
 $('log').onclick=function(){ logOn=!logOn; this.textContent=logOn?'СТОП ЗАПИСИ':'ЗАПИСЬ CSV'; $('msg').textContent=logOn?'запись начата':'запись остановлена'; };
 $('dl').onclick=function(){ var head='t,rpm,cur_a,target_a,cal,pt,pass,why,sok,trip,umv_mv,uraw,uok2,uval\n'; var blob=new Blob([head+rows.join('\n')+'\n'],{type:'text/csv;charset=utf-8'}); var a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='cal-'+new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')+'.csv'; a.click(); };
-async function tick(){ try{ var r=await fetch('/api/data',{cache:'no-store'}); var j=await r.json(); if(j && j.rpm!==undefined){ st=j; if(window.modFreeze) window.modFreeze(j.on); if($('modInd')) $('modInd').textContent='west '+fmt(j.west,0)+' · wsv '+fmt(j.wsv,0)+' · uf '+fmt(j.uf,1)+' · ifs '+fmt(j.ifs,0)+' · nrw '+fmt(j.nrw,0)+' · sint '+fmt(j.sint,0); var I=(j.cur||0)/IC, T=(j.cali||0)/1000; $('cur').textContent=fmt(I,2); $('tgt').textContent=fmt(T,2); $('tgtma').textContent=(j.cali!==undefined?j.cali:'—'); $('set').textContent=fmt(j.rpm_set,0); $('rpm').textContent=fmt(j.rpm,0); $('st').textContent=ST[j.cal]||j.cal; $('pt').textContent=(j.calpt!==undefined?j.calpt:'—'); $('why').textContent=j.calwhy?('why: '+(WHY[j.calwhy]||j.calwhy)):''; $('pass').textContent=j.calpass?'PASS':''; $('sok').textContent=j.sok?'FLASH OK':''; $('trip').textContent=j.trip||0; $('umv').textContent=(j.umv===undefined?'—':(j.umv/1000).toFixed(2)); $('uraw').textContent=(j.uraw===undefined?'—':j.uraw); $('uok2').textContent=(j.uok2===undefined?'—':(j.uok2?'ОК':'НЕТ')); $('uval').textContent=(j.uval===undefined?'—':(j.uval?'ДА':'НЕТ')); $('th').textContent=(j.th===undefined?'—':(j.th/10).toFixed(1)); $('thp').textContent=(j.thp===undefined?'—':(j.thp/10).toFixed(0)); if(logOn && rows.length<20000){ rows.push([(Date.now()/1000).toFixed(2), j.rpm, I.toFixed(3), T.toFixed(3), j.cal, j.calpt, j.calpass, j.calwhy, j.sok, j.trip, j.umv, j.uraw, j.uok2, j.uval].join(',')); } } }catch(e){} setTimeout(tick,200); }
-/* --- Блок «Модель» ---------------------------------------------------- */
-function modLbl(id,out){ var r=$(id),o=$(out); if(!r||!o) return;
-  var f=function(){ o.textContent=r.value; if(id==='eiR'){ o.style.color=(Number(r.value)<300)?'#ff6b6b':''; } };
-  r.oninput=f; f(); }
-modLbl('euR','euV'); modLbl('eiR','eiV'); modLbl('ukR','ukV'); modLbl('uhR','uhV'); modLbl('clR','clV');
-window.modFreeze=function(on){
-  ['ukR','uhR','clR','mtS','uoS','modBase','modBal','modFast','modReset'].forEach(function(id){
-    var e=$(id); if(e) e.disabled=!!on; });
-  var m=$('modMsg'); if(m && on) m.textContent='мотор вращается: доступны только EU/EI/ED';
-};
-window.onCfg=function(c){
-  $('euR').value=c.eu; $('eiR').value=c.ei; $('ukR').value=c.uk; $('uhR').value=c.uh;
-  $('clR').value=(c.cl/834).toFixed(2);
-  $('edS').value=c.ed; $('mtS').value=c.mt; $('uoS').value=c.uo;
-  ['euR','eiR','ukR','uhR','clR'].forEach(function(id){ var e=$(id); if(e) e.dispatchEvent(new Event('input')); });
-  window.cfg=c;
-};
-async function modApply(){
-  var eu=+$('euR').value, ei=+$('eiR').value;
-  var uk=+$('ukR').value, uh=+$('uhR').value;
-  var cl=Math.round((+$('clR').value)*834);
-  var ed=$('edS').value, mt=$('mtS').value, uo=$('uoS').value;
-  var on=!!(st&&st.on);
-  var list=['EU'+eu,'EI'+ei,'ED'+ed];
-  if(!on) list=list.concat(['UK'+uk,'UH'+uh,'CL'+cl,'MT'+mt,'UO'+uo]);
-  window.cfg=null;
-  $('modMsg').textContent='отправляю: '+list.join(' ');
-  for(var i=0;i<list.length;i++){ await cmd(list[i]); await new Promise(function(r){setTimeout(r,80)}); }
-  await cmd('CF');
-  setTimeout(modVerify,800);
-}
-function modVerify(){
-  var c=window.cfg;
-  if(!c){ $('modMsg').textContent='нет кадра cfg — не подтверждено'; return; }
-  var bad=[];
-  if(c.eu!==+$('euR').value) bad.push('EU');
-  if(c.ei!==+$('eiR').value) bad.push('EI');
-  if(Math.abs(c.uk-+$('ukR').value)>20) bad.push('UK');
-  if(Math.abs(c.uh-+$('uhR').value)>25) bad.push('UH');
-  if(Math.abs(c.cl-Math.round((+$('clR').value)*834))>42) bad.push('CL');
-  if(String(c.ed)!==$('edS').value) bad.push('ED');
-  if(String(c.mt)!==$('mtS').value) bad.push('MT');
-  if(String(c.uo)!==$('uoS').value) bad.push('UO');
-  $('modMsg').textContent = bad.length ? ('не подтверждено: '+bad.join(', ')+' — повторите') : 'подтверждено прошивкой';
-}
-function modProf(eu,ei,ed){ $('euR').value=eu; $('eiR').value=ei; $('edS').value=ed;
-  $('euR').dispatchEvent(new Event('input')); $('eiR').dispatchEvent(new Event('input'));
-  $('modMsg').textContent='профиль применён к ползункам — нажмите «Применить»'; }
-$('modGo').onclick=modApply;
-$('modBase').onclick=function(){ modProf(355,355,'1'); };
-$('modBal').onclick=function(){ modProf(300,300,'0'); };
-$('modFast').onclick=function(){ if(confirm('250/250/ED1 ускоряет реакцию и может вызвать болтанку. Заполнить ползунки?')) modProf(250,250,'1'); };
-$('modReset').onclick=function(){ modProf(355,355,'1'); $('ukR').value=1480; $('uhR').value=600; $('clR').value=2.40; $('mtS').value='0'; $('uoS').value='1';
-  ['euR','eiR','ukR','uhR','clR'].forEach(function(id){ var e=$(id); if(e) e.dispatchEvent(new Event('input')); }); };
-cmd('CF');
-
+async function tick(){ try{ var r=await fetch('/api/data',{cache:'no-store'}); var j=await r.json(); if(j && j.rpm!==undefined){ st=j; var I=(j.cur||0)/IC, T=(j.cali||0)/1000; $('cur').textContent=fmt(I,2); $('tgt').textContent=fmt(T,2); $('tgtma').textContent=(j.cali!==undefined?j.cali:'—'); $('set').textContent=fmt(j.rpm_set,0); $('rpm').textContent=fmt(j.rpm,0); $('st').textContent=ST[j.cal]||j.cal; $('pt').textContent=(j.calpt!==undefined?j.calpt:'—'); $('why').textContent=j.calwhy?('why: '+(WHY[j.calwhy]||j.calwhy)):''; $('pass').textContent=j.calpass?'PASS':''; $('sok').textContent=j.sok?'FLASH OK':''; $('trip').textContent=j.trip||0; $('umv').textContent=(j.umv===undefined?'—':(j.umv/1000).toFixed(2)); $('uraw').textContent=(j.uraw===undefined?'—':j.uraw); $('uok2').textContent=(j.uok2===undefined?'—':(j.uok2?'ОК':'НЕТ')); $('uval').textContent=(j.uval===undefined?'—':(j.uval?'ДА':'НЕТ')); $('th').textContent=(j.th===undefined?'—':(j.th/10).toFixed(1)); $('thp').textContent=(j.thp===undefined?'—':(j.thp/10).toFixed(0)); if(logOn && rows.length<20000){ rows.push([(Date.now()/1000).toFixed(2), j.rpm, I.toFixed(3), T.toFixed(3), j.cal, j.calpt, j.calpass, j.calwhy, j.sok, j.trip, j.umv, j.uraw, j.uok2, j.uval].join(',')); } } }catch(e){} setTimeout(tick,200); }
 tick();
 </script>
 </body></html>)HTML";
