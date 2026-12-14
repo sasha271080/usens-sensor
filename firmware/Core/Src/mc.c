@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens33"
+#define MCU_FW "30c84c5-usens34"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -6200,6 +6200,18 @@ void mc_task(void)
                           (int32_t)SP1_RETRY_I_DEN;
         sp_want        = retry_i;
         sp_want_pid    = retry_i;
+        sp_integral_fx = 0;
+      }
+
+      /* Автомат гасит обороты: уставка тока строго ноль — без FF,
+         подхвата и floor, иначе вал «тыркает» и не встаёт. */
+      if (sp1_hunt_state == SP1_HUNT_DECEL ||
+          sp1_hunt_state == SP1_HUNT_WAIT_STOP ||
+          sp1_hunt_state == SP1_HUNT_LOCKOUT)
+      {
+        sp_want        = 0;
+        sp_want_pid    = 0;
+        sp_ff          = 0;
         sp_integral_fx = 0;
       }
 
