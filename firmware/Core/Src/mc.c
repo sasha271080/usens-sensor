@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens27"
+#define MCU_FW "30c84c5-usens28"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -1467,6 +1467,8 @@ static uint32_t sp1_hunt_stop_ms = 0u;
 static uint32_t sp1_hunt_restart_ms = 0u;
 static uint32_t sp1_hunt_hold_ms = 0u;
 static uint32_t sp1_hunt_t[3] = {0u, 0u, 0u};
+static uint8_t  sp1_hunt_t_count = 0u;
+static int32_t  sp1_hunt_base_req = 0;
 static uint8_t  sp1_hunt_ti = 0u;
 static uint16_t sp1_hunt_edges = 0u;
 static int32_t  sp1_hunt_peak_err = 0;
@@ -5572,9 +5574,28 @@ static void sp1_hunt_step(uint32_t now_ms)
   if (sp1_hunt_state == SP1_HUNT_LOCKOUT && !mc_inverter_on)
     sp1_hunt_state = SP1_HUNT_IDLE;   /* новый ручной пуск снимает блокировку */
 
-  if (mc_trip != TRIP_NONE || !mc_inverter_on || mc_cal_busy() ||
+  uint8_t hunting = (sp1_hunt_state == SP1_HUNT_DECEL ||
+                     sp1_hunt_state == SP1_HUNT_WAIT_STOP ||
+                     sp1_hunt_state == SP1_HUNT_RESTART);
+
+  if (mc_trip != TRIP_NONE || mc_cal_busy() ||
       ol_mode || tq_mode || spd_src != 1u)
   {
+    /* Авария или смена режима: начатый цикл доводим в LOCKOUT, чтобы
+       рампа не вернулась к заданию и мотор не поехал сам. */
+    sp1_hunt_state = hunting ? SP1_HUNT_LOCKOUT : SP1_HUNT_IDLE;
+    sp1_hunt_stable_ms = now_ms;
+    sp1_hunt_win_ms = now_ms;
+    sp1_hunt_hold_ms = 0u;
+    sp1_hunt_edges = 0u;
+    sp1_hunt_peak_err = 0;
+    sp1_hunt_latch_prev = rpm_over_latch;
+    return;
+  }
+
+  if (!mc_inverter_on)
+  {
+    /* Ручной стоп отменяет цикл; новый ON снимет LOCKOUT выше. */
     if (sp1_hunt_state != SP1_HUNT_LOCKOUT) sp1_hunt_state = SP1_HUNT_IDLE;
     sp1_hunt_stable_ms = now_ms;
     sp1_hunt_win_ms = now_ms;
@@ -5622,6 +5643,8 @@ static void sp1_hunt_step(uint32_t now_ms)
           sp1_hunt_win_ms = now_ms;
           sp1_hunt_edges = 0u;
           sp1_hunt_peak_err = 0;
+          sp1_hunt_base_req = req;      /* опорное задание */
+          sp1_hunt_peak_i = i_ff_slow;  /* ток до события */
           sp1_hunt_latch_prev = latch;
         }
       }
@@ -5637,14 +5660,11 @@ static void sp1_hunt_step(uint32_t now_ms)
       if (latch && !sp1_hunt_latch_prev && sp1_hunt_edges < UINT16_MAX)
         sp1_hunt_edges++;
 
-      if ((uint32_t)(now_ms - sp1_hunt_win_ms) >= SP1_HUNT_WINDOW_MS)
-      {
-        sp1_hunt_win_ms = now_ms;
-        sp1_hunt_edges = 0u;
-        sp1_hunt_peak_err = 0;
-      }
+      int32_t dref = req - sp1_hunt_base_req;
+      if (dref < 0) dref = -dref;
 
-      if (dreq > SP1_HUNT_TARGET_CHANGE_RPM)
+      /* Пороги проверяем ДО сброса окна, иначе фронты на границе 6 с теряются. */
+      if (dref > SP1_HUNT_TARGET_CHANGE_RPM)
       {
         sp1_hunt_state = SP1_HUNT_IDLE;   /* задание сменили вручную */
         sp1_hunt_stable_ms = now_ms;
@@ -5653,10 +5673,15 @@ static void sp1_hunt_step(uint32_t now_ms)
                sp1_hunt_peak_err > SP1_HUNT_PEAK_ERR_RPM)
       {
         sp1_hunt_resume_rpm = req;
-        sp1_hunt_peak_i = i_ff_slow;
         if (sp1_hunt_events < UINT16_MAX) sp1_hunt_events++;
         sp1_hunt_hold_ms = 0u;
         sp1_hunt_state = SP1_HUNT_DECEL;
+      }
+      else if ((uint32_t)(now_ms - sp1_hunt_win_ms) >= SP1_HUNT_WINDOW_MS)
+      {
+        sp1_hunt_win_ms = now_ms;
+        sp1_hunt_edges = 0u;
+        sp1_hunt_peak_err = 0;
       }
       break;
     }
@@ -5674,7 +5699,9 @@ static void sp1_hunt_step(uint32_t now_ms)
     {
       int32_t a = mc_i_meas;
       if (a < 0) a = -a;
-      uint8_t stopped = (mc_rpm_meas < SP1_HUNT_STOP_MEAS_RPM) &&
+      int32_t am = mc_rpm_meas;
+      if (am < 0) am = -am;
+      uint8_t stopped = (am < SP1_HUNT_STOP_MEAS_RPM) &&
                         (mc_rpm_enc < SP1_HUNT_STOP_ENC_RPM) &&
                         (mc_rpm_enc > -SP1_HUNT_STOP_ENC_RPM) &&
                         (mc_duty < SP1_STALL_DUTY) &&
@@ -5685,18 +5712,21 @@ static void sp1_hunt_step(uint32_t now_ms)
         if ((uint32_t)(now_ms - sp1_hunt_hold_ms) >= SP1_HUNT_STOP_HOLD_MS)
         {
           uint8_t recent = 0u;
-          for (uint8_t k = 0u; k < 3u; k++)
+          for (uint8_t k = 0u; k < sp1_hunt_t_count; k++)
             if ((uint32_t)(now_ms - sp1_hunt_t[k]) < SP1_HUNT_RESTART_WINDOW_MS)
               recent++;
 
-          if (recent >= SP1_HUNT_RESTARTS_MAX)
+          if (recent >= SP1_HUNT_RESTARTS_MAX || !sp1_hunt_enable)
           {
+            /* Лимит или HV0: доехали до останова и больше не запускаемся. */
             sp1_hunt_state = SP1_HUNT_LOCKOUT;
           }
           else
           {
             sp1_hunt_t[sp1_hunt_ti] = now_ms;
             sp1_hunt_ti = (uint8_t)((sp1_hunt_ti + 1u) % 3u);
+            if (sp1_hunt_t_count < SP1_HUNT_RESTARTS_MAX)
+              sp1_hunt_t_count++;
             if (sp1_hunt_restarts < UINT16_MAX) sp1_hunt_restarts++;
             control_reset(1);            /* штатный пуск: soft_start, slew, PI */
             sp1_hunt_hold_ms = 0u;
@@ -5931,8 +5961,14 @@ void mc_task(void)
        Без клипа здесь уставка жила бы выше предела до следующего такта
        контура. Ограничиваем и удерживаемую sp_want, и текущий выход slew:
        вверх это ничего не поднимает, только не даёт превысить предел. */
-    if (sp_want > i_max) sp_want = i_max;
-    if (i_ref_slew > i_max) i_ref_slew = i_max;
+    int32_t i_clip = i_max;
+    if (sp1_hunt_state == SP1_HUNT_RESTART && sp1_hunt_peak_i > 0)
+    {
+      int32_t cap = sp1_hunt_peak_i + sp1_hunt_peak_i * 3 / 10;
+      if (i_clip > cap) i_clip = cap;
+    }
+    if (sp_want > i_clip) sp_want = i_clip;
+    if (i_ref_slew > i_clip) i_ref_slew = i_clip;
 
     /* --- Переход ТЯГА -> КОНТУР СКОРОСТИ ---------------------------------
        В тяге i_ff_slow не обновляется, а i_ref_slew не следует за
@@ -6164,7 +6200,11 @@ void mc_task(void)
          нагрузки) оно подпитывает вал и разгоняет его до тысяч об/мин.
          Гистерезис MC_HOLD_HYST убирает дребезг floor у самой уставки. */
       if (spd_act && mc_inverter_on && mc_rpm_meas > 200 &&
-          mc_rpm_meas < mc_rpm_set - MC_HOLD_HYST)
+          mc_rpm_meas < mc_rpm_set - MC_HOLD_HYST &&
+          sp1_hunt_state != SP1_HUNT_DECEL &&
+          sp1_hunt_state != SP1_HUNT_WAIT_STOP &&
+          sp1_hunt_state != SP1_HUNT_RESTART &&
+          sp1_hunt_state != SP1_HUNT_LOCKOUT)
       {
         int32_t fl = i_max / 10;      /* от действующего предела (режим 2) */
         if (mc_i_ref < fl) mc_i_ref = fl;
@@ -6208,6 +6248,14 @@ void mc_task(void)
         i_ref_slew -= (int32_t)I_REF_SLEW_MAX * 2;
         if (i_ref_slew < 0) i_ref_slew = 0;
         mc_i_ref = i_ref_slew;
+      }
+
+      if (sp1_hunt_state == SP1_HUNT_RESTART && sp1_hunt_peak_i > 0)
+      {
+        int32_t cap = sp1_hunt_peak_i + sp1_hunt_peak_i * 3 / 10;
+        if (sp_want > cap) sp_want = cap;
+        if (mc_i_ref > cap) mc_i_ref = cap;
+        if (i_ref_slew > cap) i_ref_slew = cap;
       }
 
       sp1_hunt_step(HAL_GetTick());
