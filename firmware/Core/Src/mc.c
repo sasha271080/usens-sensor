@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens29"
+#define MCU_FW "30c84c5-usens30"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -1434,7 +1434,7 @@ static void gains_update(int32_t rpm)
 /* Автомат восстановления после раскачки (только SP1, HV1). */
 #define SP1_HUNT_MIN_RPM          1800
 #define SP1_HUNT_STABLE_MS        2000u
-#define SP1_HUNT_WINDOW_MS        6000u
+#define SP1_HUNT_WINDOW_MS        10000u
 #define SP1_HUNT_EDGES_MIN        3u
 #define SP1_HUNT_PEAK_ERR_RPM     250
 #define SP1_HUNT_RAMP_DOWN_STEP   10   /* 10 об/мин за 40 мс = 250 об/мин/с */

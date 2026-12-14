@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.84     2026-12-14      HV — автоперезапуск после раскачки; CSV: hst/hn/hr
+   ВЕРСИЯ ПАНЕЛИ 2.85     2026-12-14      HV: запоминание галочки и повторная отправка HV1 после перезапуска
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -157,7 +157,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.84-sens"
+#define FW_VERSION      "2.85-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -1851,8 +1851,11 @@ $('modFast').onclick=function(){ if(confirm('250/250/ED1 ускоряет реа
 $('modReset').onclick=function(){ modProf(355,355,'1'); $('ukR').value=1480; $('uhR').value=600; $('clR').value=2.40; $('mtS').value='0'; $('uoS').value='1';
   ['euR','eiR','ukR','uhR','clR'].forEach(function(id){ var e=$(id); if(e) e.dispatchEvent(new Event('input')); }); modDirty=true; };
 $('hvChk').onchange=function(){ window.cfg=null;
+  try{ localStorage.setItem('hv',this.checked?'1':'0'); }catch(e){}
   cmd(this.checked?'HV1':'HV0');
   $('modMsg').textContent=this.checked?'HV1: при раскачке стоп и повторный пуск':'HV0: автомат выключен'; };
+try{ if(localStorage.getItem('hv')==='1') $('hvChk').checked=true; }catch(e){}
+if($('hvChk').checked){ cmd('HV1'); }
 
 poll(); info(); drawAll();
 window.addEventListener('resize',drawAll);
