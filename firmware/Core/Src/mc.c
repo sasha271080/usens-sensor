@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens38"
+#define MCU_FW "30c84c5-usens39"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -5719,7 +5719,9 @@ static void sp1_hunt_step(uint32_t now_ms)
 
   if (!mc_inverter_on)
   {
-    /* Ручной стоп отменяет цикл и снимает LOCKOUT: новый ON снова разрешён. */
+    /* Ручной стоп отменяет цикл и снимает LOCKOUT: новый ON снова разрешён.
+       Окно ограничения рестартов тоже начинается заново — 3 перезапуска
+       считаются на один сеанс работы, а не на всю десятиминутку. */
     sp1_hunt_state = SP1_HUNT_IDLE;
     sp1_hunt_stable_ms = now_ms;
     sp1_hunt_win_ms = now_ms;
@@ -5727,6 +5729,11 @@ static void sp1_hunt_step(uint32_t now_ms)
     sp1_hunt_edges = 0u;
     sp1_hunt_peak_err = 0;
     sp1_hunt_latch_prev = rpm_over_latch;
+    sp1_hunt_t_count = 0u;
+    sp1_hunt_ti = 0u;
+    sp1_hunt_t[0] = 0u;
+    sp1_hunt_t[1] = 0u;
+    sp1_hunt_t[2] = 0u;
     return;
   }
 
