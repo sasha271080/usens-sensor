@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens31"
+#define MCU_FW "30c84c5-usens32"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -5705,11 +5705,11 @@ static void sp1_hunt_step(uint32_t now_ms)
       if (a < 0) a = -a;
       int32_t am = mc_rpm_meas;
       if (am < 0) am = -am;
-      uint8_t stopped = (am < SP1_HUNT_STOP_MEAS_RPM) &&
+      uint8_t stopped = (am < 150) &&
                         (mc_rpm_enc < SP1_HUNT_STOP_ENC_RPM) &&
                         (mc_rpm_enc > -SP1_HUNT_STOP_ENC_RPM) &&
-                        (mc_duty < SP1_STALL_DUTY) &&
-                        (a < SP1_STALL_I_CNT);
+                        (mc_duty < SP1_STALL_DUTY);
+      (void)a;
       if (stopped)
       {
         if (sp1_hunt_hold_ms == 0u) sp1_hunt_hold_ms = now_ms;
@@ -5785,8 +5785,20 @@ static void sp1_hunt_step(uint32_t now_ms)
   sp1_hunt_latch_prev = latch;
 }
 
+void mc_hunt_reset(void)
+{
+  sp1_hunt_state = SP1_HUNT_IDLE;
+  sp1_hunt_stable_ms = HAL_GetTick();
+  sp1_hunt_hold_ms = 0u;
+}
+
 void mc_task(void)
 {
+  /* Автомат мог остаться в LOCKOUT после останова: снимаем его при
+     выключенном инверторе, не дожидаясь такта контура. */
+  if (!mc_inverter_on && sp1_hunt_state == SP1_HUNT_LOCKOUT)
+    sp1_hunt_state = SP1_HUNT_IDLE;
+
   uint8_t processed = 0;
   uint8_t slow_tick = 0;   /* 1 — этот блок совпал с тактом контура скорости */
   static uint8_t off_reset_done = 0u;

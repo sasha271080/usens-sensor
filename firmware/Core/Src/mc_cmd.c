@@ -114,7 +114,7 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
 
   /* RS — снять защёлку защиты (пик / I^2t / энкодер / разгон).
      НОВОЕ: раньше эти состояния снимались только сбросом питания. */
-  if (match(buf, len, "RS", 2)) { if (!mc_cal_busy()) mc_trip_reset(); return; }
+  if (match(buf, len, "RS", 2)) { if (!mc_cal_busy()) { mc_trip_reset(); mc_hunt_reset(); } return; }
 
   /* CF — ОПАСНО: сброс к заводским, стирание Flash-конфига и перезагрузка
      (main.c). Чтение параметров — командой CG, не CF. */

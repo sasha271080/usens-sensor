@@ -167,6 +167,7 @@ typedef enum
 extern volatile int32_t  mc_rpm_meas;
 extern volatile uint8_t  spd_src;     /* 0 энкодер, 1 модель, 2 авто */
 extern volatile uint8_t  spd_act;     /* что реально работает сейчас */
+void mc_hunt_reset(void);
 extern volatile uint8_t  sp1_hunt_enable;  /* HV1 — автомат восстановления после раскачки */
 extern volatile uint16_t mc_model_kp_pm;      /* модельный режим: множители, промилле */
 extern volatile uint16_t mc_model_ki_pm;
