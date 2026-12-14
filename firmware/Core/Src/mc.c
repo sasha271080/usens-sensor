@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens41"
+#define MCU_FW "30c84c5-usens43"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -1558,6 +1558,7 @@ static uint32_t sp1_hunt_stable_ms = 0u;
 static uint32_t sp1_hunt_win_ms = 0u;
 static uint32_t sp1_hunt_stop_ms = 0u;
 static uint32_t sp1_hunt_restart_ms = 0u;
+static uint32_t sp1_hunt_ramp_ms = 0u;
 static uint32_t sp1_hunt_hold_ms = 0u;
 static uint32_t sp1_hunt_t[SP1_HUNT_RESTARTS_CAP] = {0u};
 static uint8_t  sp1_hunt_t_count = 0u;
@@ -5867,6 +5868,7 @@ static void sp1_hunt_step(uint32_t now_ms)
             control_reset(1);            /* штатный пуск: soft_start, slew, PI */
             sp1_hunt_hold_ms = 0u;
             sp1_hunt_restart_ms = now_ms;
+            sp1_hunt_ramp_ms = now_ms;
             sp1_hunt_attempt = 0u;
             sp1_hunt_phase = 0u;
             sp1_hunt_phase_ms = now_ms;
@@ -5909,20 +5911,25 @@ static void sp1_hunt_step(uint32_t now_ms)
       }
       else sp1_hunt_motion_ms = 0u;
 
-      /* Мотор встал после схвата — возвращаем подхват, попытки не тратим. */
+      /* Мотор встал после схвата — снова подхват. Попытки НЕ обнуляем:
+         иначе цикл «схват-падение» крутится до таймаута, а не до лимита. */
       if (sp1_hunt_phase == 3u &&
           vm < SP1_HUNT_DROP_RPM && enc < SP1_HUNT_DROP_ENC_RPM)
       {
         if (sp1_hunt_drop_ms == 0u) sp1_hunt_drop_ms = now_ms;
         if ((uint32_t)(now_ms - sp1_hunt_drop_ms) >= SP1_HUNT_DROP_CONFIRM_MS)
         {
-          sp1_hunt_attempt = 0u;
-          sp1_hunt_phase = 1u;
-          sp1_hunt_phase_ms = now_ms;
-          sp1_hunt_kick_active = 1u;
-          sp_kick_reset = 1u;
           sp1_hunt_drop_ms = 0u;
           sp1_hunt_motion_ms = 0u;
+          if (sp1_hunt_attempt >= HCFG(SP1_HCFG_ATTEMPTS))
+            sp1_hunt_state = SP1_HUNT_LOCKOUT;
+          else
+          {
+            sp1_hunt_phase = 1u;
+            sp1_hunt_phase_ms = now_ms;
+            sp1_hunt_kick_active = 1u;
+            sp_kick_reset = 1u;
+          }
         }
       }
       else sp1_hunt_drop_ms = 0u;
@@ -5980,10 +5987,11 @@ static void sp1_hunt_step(uint32_t now_ms)
       else sp1_hunt_hold_ms = 0u;
 
       /* Пока рампа ещё ползёт к заданию, таймаут не считаем: иначе медленный
-         разгон до 3000 съедает все 20 с, и мотор блокируется на полпути. */
-      if (dreq > 50) sp1_hunt_restart_ms = now_ms;
+         разгон до 3000 съедает все 20 с, и мотор блокируется на полпути.
+         Отдельная метка, чтобы это не задерживало паузу перед подхватом. */
+      if (dreq > 50) sp1_hunt_ramp_ms = now_ms;
       if (sp1_hunt_state == SP1_HUNT_RESTART &&
-          (uint32_t)(now_ms - sp1_hunt_restart_ms) >= HCFG(SP1_HCFG_RESTART_TIMEOUT_MS))
+          (uint32_t)(now_ms - sp1_hunt_ramp_ms) >= HCFG(SP1_HCFG_RESTART_TIMEOUT_MS))
         sp1_hunt_state = SP1_HUNT_LOCKOUT;
       break;
     }
@@ -6015,6 +6023,7 @@ void mc_hunt_reset(void)
   sp1_hunt_kick_active = 0u;
   sp1_hunt_motion_ms = 0u;
   sp1_hunt_drop_ms = 0u;
+  sp1_hunt_ramp_ms = 0u;
 }
 
 void mc_task(void)
@@ -6203,8 +6212,12 @@ void mc_task(void)
        контура. Ограничиваем и удерживаемую sp_want, и текущий выход slew:
        вверх это ничего не поднимает, только не даёт превысить предел. */
     int32_t i_clip = i_max;
-    if (sp1_hunt_state == SP1_HUNT_RESTART)
+    if (sp1_hunt_state == SP1_HUNT_RESTART && sp1_hunt_phase != 3u)
     {
+      /* Профильные потолки — только до подтверждения движения. В фазе 3
+         мотор уже крутится, и «120 % тока до события» могло оказаться ниже
+         тока удержания: вал вставал, шёл новый подхват, и так до таймаута
+         (лог 15-30-34). После схвата работает штатный предел тока. */
       if (sp1_hunt_kick_active)
       {
         int32_t kc = (int32_t)((uint64_t)current_limit_set *
@@ -6310,7 +6323,8 @@ void mc_task(void)
            Второй раз не масштабировать: внутри speed_loop() шаг идёт в
            интегратор как есть, isc при SP_INT_EQ_DIV=0 равен 1. */
         int32_t i_max_hunt = i_max;
-        if (sp1_hunt_state == SP1_HUNT_RESTART && sp1_hunt_peak_i > 0)
+        if (sp1_hunt_state == SP1_HUNT_RESTART && sp1_hunt_phase != 3u &&
+            sp1_hunt_peak_i > 0)
         {
           int32_t lim = sp1_hunt_peak_i + sp1_hunt_peak_i * 3 / 10;
           if (i_max_hunt > lim) i_max_hunt = lim;
@@ -6524,7 +6538,7 @@ void mc_task(void)
         mc_i_ref = i_ref_slew;
       }
 
-      if (sp1_hunt_state == SP1_HUNT_RESTART)
+      if (sp1_hunt_state == SP1_HUNT_RESTART && sp1_hunt_phase != 3u)
       {
         int32_t cap = 0;
         if (sp1_hunt_kick_active)
