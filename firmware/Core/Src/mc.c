@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens40"
+#define MCU_FW "30c84c5-usens41"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -5979,6 +5979,9 @@ static void sp1_hunt_step(uint32_t now_ms)
       }
       else sp1_hunt_hold_ms = 0u;
 
+      /* Пока рампа ещё ползёт к заданию, таймаут не считаем: иначе медленный
+         разгон до 3000 съедает все 20 с, и мотор блокируется на полпути. */
+      if (dreq > 50) sp1_hunt_restart_ms = now_ms;
       if (sp1_hunt_state == SP1_HUNT_RESTART &&
           (uint32_t)(now_ms - sp1_hunt_restart_ms) >= HCFG(SP1_HCFG_RESTART_TIMEOUT_MS))
         sp1_hunt_state = SP1_HUNT_LOCKOUT;
