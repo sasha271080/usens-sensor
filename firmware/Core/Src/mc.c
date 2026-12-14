@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens37"
+#define MCU_FW "30c84c5-usens38"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -1536,7 +1536,7 @@ static void gains_update(int32_t rpm)
 #define SP1_HUNT_TARGET_CHANGE_RPM 50
 #define SP1_HUNT_MOTION_RPM        250
 #define SP1_HUNT_CONFIRM_MS        300u
-#define SP1_HUNT_DROP_RPM          80
+#define SP1_HUNT_DROP_RPM         180
 #define SP1_HUNT_DROP_ENC_RPM      30
 #define SP1_HUNT_DROP_CONFIRM_MS   500u
 
@@ -5883,12 +5883,12 @@ static void sp1_hunt_step(uint32_t now_ms)
       if (enc < 0) enc = -enc;
 
       /* Движение подтверждаем выдержкой: одиночный выброс не в счёт. */
-      if (vm >= SP1_HUNT_MOTION_RPM)
+      if (vm >= SP1_HUNT_MOTION_RPM &&
+          enc_ring_cnt >= 2u && enc >= SP1_HUNT_MOTION_RPM)
       {
         if (sp1_hunt_motion_ms == 0u) sp1_hunt_motion_ms = now_ms;
         if (sp1_hunt_phase != 3u &&
-            (uint32_t)(now_ms - sp1_hunt_motion_ms) >= SP1_HUNT_CONFIRM_MS &&
-            (enc >= SP1_HUNT_MOTION_RPM || sp1_hunt_phase != 3u))
+            (uint32_t)(now_ms - sp1_hunt_motion_ms) >= SP1_HUNT_CONFIRM_MS)
         {
           sp1_hunt_phase = 3u;
           sp1_hunt_kick_active = 0u;
@@ -5954,12 +5954,7 @@ static void sp1_hunt_step(uint32_t now_ms)
 
       int32_t e = mc_rpm_meas - mc_rpm_set;
       if (e < 0) e = -e;
-      int32_t dramp = sp1_hunt_resume_rpm - rpm_ramp;
-      if (dramp < 0) dramp = -dramp;
-      int32_t dtarget = req - sp1_hunt_resume_rpm;
-      if (dtarget < 0) dtarget = -dtarget;
-      if (soft_start >= (uint32_t)PWM_MAX && dtarget <= 50 &&
-          dramp <= 50 && e < 100)
+      if (soft_start >= (uint32_t)PWM_MAX && dreq <= 50 && e < 100)
       {
         if (sp1_hunt_hold_ms == 0u) sp1_hunt_hold_ms = now_ms;
         if ((uint32_t)(now_ms - sp1_hunt_hold_ms) >= HCFG(SP1_HCFG_POST_START_MS))
