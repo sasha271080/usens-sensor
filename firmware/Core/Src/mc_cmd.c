@@ -197,6 +197,8 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   /* CG — выдать текущие EU/EI/UK/UH/CL/ED/MT/UO кадром cfg.
      Отдельный код: CF занят сбросом настроек (см. выше). */
   if (match(buf, len, "CG", 2)) { mc_cfg_dump_req = 1u; return; }
+  /* HV0/HV1 — автомат восстановления после раскачки (SP1). */
+  if (match(buf, len, "HV", 2) && len >= 3) { if (mc_cal_busy()) return; sp1_hunt_enable = (buf[2] == '1') ? 1u : 0u; return; }
   /* ED0/ED1 — забывание оценки на выбеге: 0 — tau 2 с, 1 — 0.7 с. */
   if (match(buf, len, "ED", 2) && len >= 3) { mc_coast_fast = (buf[2] == (char)0x30) ? 0u : 1u; return; }
   /* ADxxx — задержка авторазблокировки после старта, мс (0 = только UL1) */

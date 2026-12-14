@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.83     2026-12-14      CSV: поля cut/dec/es для разбора среза по перелёту
+   ВЕРСИЯ ПАНЕЛИ 2.84     2026-12-14      HV — автоперезапуск после раскачки; CSV: hst/hn/hr
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -157,7 +157,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.83-sens"
+#define FW_VERSION      "2.84-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -826,6 +826,9 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
           <select id="uoS" style="width:100%"><option value="0">UO0 — датчик</option><option value="1" selected>UO1 — формула</option></select></label>
       </div>
       <p id="modMsg">—</p>
+      <label class="hint" style="display:flex;gap:8px;align-items:center;margin:6px 0">
+        <input type="checkbox" id="hvChk"> автоперезапуск после раскачки (HV)
+      </label>
       <p id="modInd" class="hint">—</p>
       <div class="btns" style="margin-top:8px">
         <button class="pri" id="modGo">Применить</button>
@@ -1196,7 +1199,7 @@ csvRows.push([(Date.now()/1000).toFixed(2), j.rpm, j.rpm_set,
         (j.cls/ic0).toFixed(2), (j.cn/ic0).toFixed(2),
         j.tcap, j.tband, j.tdz, j.trate,
         (j.timax/ic0).toFixed(2), (j.tfloor/ic0).toFixed(2), j.thold,
-        j.kp, j.ki, j.kd, (j.tqp!==undefined?j.tqp:''), lastUp, (j.on_sw!==undefined?j.on_sw:''), (j.tg!==undefined?j.tg:''), (j.rmp!==undefined?j.rmp:''), (j.rs!==undefined?j.rs:''), (j.rn!==undefined?j.rn:''), (j.ht!==undefined?j.ht:''), (j.uav!==undefined?j.uav:''), (j.uav!==undefined?(j.iav/ic0).toFixed(2):''), (j.wav!==undefined?j.wav:''), (j.west!==undefined?j.west:''), (j.cut!==undefined?j.cut:''), (j.dec!==undefined?j.dec:''), (j.es!==undefined?j.es:''), (j.ksc!==undefined?(j.ksc/1000).toFixed(3):''), (j.sp!==undefined?j.sp:''), (j.st!==undefined?j.st:''), (j.sps!==undefined?j.sps:''), (j.soft!==undefined?j.soft:''), (j.ecnt!==undefined?j.ecnt:''), csvq(j.mfw||''), (j.stall!==undefined?j.stall:''), (j.stblk!==undefined?j.stblk:''), (j.stms!==undefined?j.stms:''), (j.sthits!==undefined?j.sthits:''), (j.srsn!==undefined?j.srsn:''), (j.srtm!==undefined?j.srtm:''), (j.swant!==undefined?(j.swant/ic0).toFixed(3):''), (j.sint!==undefined?j.sint:''), (j.wp!==undefined?(j.wp/ic0).toFixed(3):''), (j.ff!==undefined?(j.ff/ic0).toFixed(3):''), (j.tfr!==undefined?j.tfr:''), (j.uok!==undefined?j.uok:''), (j.ubs!==undefined?j.ubs:''), (j.wtx!==undefined?j.wtx:''), (j.wdr!==undefined?j.wdr:''), (j.cal!==undefined?j.cal:''), (j.cali!==undefined?j.cali:''), (j.calpt!==undefined?j.calpt:''), (j.calpass!==undefined?j.calpass:''), (j.calwhy!==undefined?j.calwhy:''), csvq(j.kl||''), csvq(lastCl)].join(',')+'\n');
+        j.kp, j.ki, j.kd, (j.tqp!==undefined?j.tqp:''), lastUp, (j.on_sw!==undefined?j.on_sw:''), (j.tg!==undefined?j.tg:''), (j.rmp!==undefined?j.rmp:''), (j.rs!==undefined?j.rs:''), (j.rn!==undefined?j.rn:''), (j.ht!==undefined?j.ht:''), (j.uav!==undefined?j.uav:''), (j.uav!==undefined?(j.iav/ic0).toFixed(2):''), (j.wav!==undefined?j.wav:''), (j.west!==undefined?j.west:''), (j.cut!==undefined?j.cut:''), (j.dec!==undefined?j.dec:''), (j.es!==undefined?j.es:''), (j.hst!==undefined?j.hst:''), (j.hn!==undefined?j.hn:''), (j.hr!==undefined?j.hr:''), (j.ksc!==undefined?(j.ksc/1000).toFixed(3):''), (j.sp!==undefined?j.sp:''), (j.st!==undefined?j.st:''), (j.sps!==undefined?j.sps:''), (j.soft!==undefined?j.soft:''), (j.ecnt!==undefined?j.ecnt:''), csvq(j.mfw||''), (j.stall!==undefined?j.stall:''), (j.stblk!==undefined?j.stblk:''), (j.stms!==undefined?j.stms:''), (j.sthits!==undefined?j.sthits:''), (j.srsn!==undefined?j.srsn:''), (j.srtm!==undefined?j.srtm:''), (j.swant!==undefined?(j.swant/ic0).toFixed(3):''), (j.sint!==undefined?j.sint:''), (j.wp!==undefined?(j.wp/ic0).toFixed(3):''), (j.ff!==undefined?(j.ff/ic0).toFixed(3):''), (j.tfr!==undefined?j.tfr:''), (j.uok!==undefined?j.uok:''), (j.ubs!==undefined?j.ubs:''), (j.wtx!==undefined?j.wtx:''), (j.wdr!==undefined?j.wdr:''), (j.cal!==undefined?j.cal:''), (j.cali!==undefined?j.cali:''), (j.calpt!==undefined?j.calpt:''), (j.calpass!==undefined?j.calpass:''), (j.calwhy!==undefined?j.calwhy:''), csvq(j.kl||''), csvq(lastCl)].join(',')+'\n');
     }
     if(h==='ok'){ link(true,'STM32: онлайн'); dim(false); pushHist(j); }
     else { link(false,'STM32: молчит '+Math.round(age/1000)+' с'); dim(true); }
@@ -1653,7 +1656,7 @@ $('csvBtn').onclick=function(){
   $('csvBtn').textContent='Записать CSV'; $('csvBtn').classList.remove('on');
   var head='t,rpm,rpm_set,renc,eq,cur_a,rms_a,duty_pct,mv,p_w,trip,'+
            'iref_a,cl_cur_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,mk,mi,md,bk,bki,bkd,mcf,umv,uraw,uok2,uval,usv,ucv,wsv,uf,ifs,nrw,ud_d,ud_s,ud_c,ud_cs,ud_j,ud_cj,th,rr,pl,thp,thf,tht,thi,eg,eok,esp,eduty,ovr,'+
-           'fr,fd,sl,ss,ru,rd,uv,bt,cikp,ciki,cl_a,cn_a,tc,tb,tz,tr,tm_a,tf_a,ts,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,uav,iav_a,wav,west,cut,dec,es,ksc,sp,st,sps,soft,ecnt,mfw,stall,stblk,stms,sthits,srsn,srtm,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,cal,cal_target_ma,calpt,calpass,calwhy,kl,cmd\n';
+           'fr,fd,sl,ss,ru,rd,uv,bt,cikp,ciki,cl_a,cn_a,tc,tb,tz,tr,tm_a,tf_a,ts,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,uav,iav_a,wav,west,cut,dec,es,hst,hn,hr,ksc,sp,st,sps,soft,ecnt,mfw,stall,stblk,stms,sthits,srsn,srtm,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,cal,cal_target_ma,calpt,calpass,calwhy,kl,cmd\n';
   var blob=new Blob([head+csvRows.join('')],{type:'text/csv;charset=utf-8'});
   var a=document.createElement('a');
   a.href=URL.createObjectURL(blob);
@@ -1789,6 +1792,7 @@ window.onCfg=function(c){
   $('euR').value=c.eu; $('eiR').value=c.ei; $('ukR').value=c.uk; $('uhR').value=c.uh;
   $('clR').value=(c.cl/834).toFixed(2);
   $('edS').value=c.ed; $('mtS').value=c.mt; $('uoS').value=c.uo;
+  if(c.hv!==undefined) $('hvChk').checked=!!c.hv;
   ['euR','eiR','ukR','uhR','clR'].forEach(function(id){ var e=$(id); if(e) e.dispatchEvent(new Event('input')); });
   modDirty=false;
 };
@@ -1846,6 +1850,9 @@ $('modBal').onclick=function(){ modProf(300,300,'0'); };
 $('modFast').onclick=function(){ if(confirm('250/250/ED1 ускоряет реакцию и может вызвать болтанку. Заполнить ползунки?')) modProf(250,250,'1'); };
 $('modReset').onclick=function(){ modProf(355,355,'1'); $('ukR').value=1480; $('uhR').value=600; $('clR').value=2.40; $('mtS').value='0'; $('uoS').value='1';
   ['euR','eiR','ukR','uhR','clR'].forEach(function(id){ var e=$(id); if(e) e.dispatchEvent(new Event('input')); }); modDirty=true; };
+$('hvChk').onchange=function(){ window.cfg=null;
+  cmd(this.checked?'HV1':'HV0');
+  $('modMsg').textContent=this.checked?'HV1: при раскачке стоп и повторный пуск':'HV0: автомат выключен'; };
 
 poll(); info(); drawAll();
 window.addEventListener('resize',drawAll);

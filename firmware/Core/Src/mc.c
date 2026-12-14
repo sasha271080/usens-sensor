@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens26"
+#define MCU_FW "30c84c5-usens27"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -1431,6 +1431,46 @@ static void gains_update(int32_t rpm)
 #define SP1_OVER_LEAD_US          100000u /* 100 мс */
 #define SP1_OVER_RATE_MAX          2000   /* об/мин/с */
 #define SP1_OVER_RELEASE_HIGH        75   /* set-75 для 1800+ */
+/* Автомат восстановления после раскачки (только SP1, HV1). */
+#define SP1_HUNT_MIN_RPM          1800
+#define SP1_HUNT_STABLE_MS        2000u
+#define SP1_HUNT_WINDOW_MS        6000u
+#define SP1_HUNT_EDGES_MIN        3u
+#define SP1_HUNT_PEAK_ERR_RPM     250
+#define SP1_HUNT_RAMP_DOWN_STEP   10   /* 10 об/мин за 40 мс = 250 об/мин/с */
+#define SP1_HUNT_STOP_MEAS_RPM    80
+#define SP1_HUNT_STOP_ENC_RPM     30
+#define SP1_HUNT_STOP_HOLD_MS     500u
+#define SP1_HUNT_STOP_TIMEOUT_MS  20000u
+#define SP1_HUNT_RESTART_TIMEOUT_MS 20000u
+#define SP1_HUNT_COOLDOWN_MS      10000u
+#define SP1_HUNT_RESTARTS_MAX     3u
+#define SP1_HUNT_RESTART_WINDOW_MS 600000u
+#define SP1_HUNT_TARGET_CHANGE_RPM 50
+
+enum {
+  SP1_HUNT_IDLE = 0, SP1_HUNT_DETECT, SP1_HUNT_DECEL,
+  SP1_HUNT_WAIT_STOP, SP1_HUNT_RESTART, SP1_HUNT_COOLDOWN,
+  SP1_HUNT_LOCKOUT
+};
+
+volatile uint8_t  sp1_hunt_enable = 0u;   /* HV1 — разрешить автомат */
+static volatile uint8_t  sp1_hunt_state = SP1_HUNT_IDLE;
+static volatile uint16_t sp1_hunt_events = 0u;
+static volatile uint16_t sp1_hunt_restarts = 0u;
+static volatile int32_t  sp1_hunt_req_rpm = 0;
+static int32_t  sp1_hunt_resume_rpm = 0;
+static int32_t  sp1_hunt_peak_i = 0;
+static uint32_t sp1_hunt_stable_ms = 0u;
+static uint32_t sp1_hunt_win_ms = 0u;
+static uint32_t sp1_hunt_stop_ms = 0u;
+static uint32_t sp1_hunt_restart_ms = 0u;
+static uint32_t sp1_hunt_hold_ms = 0u;
+static uint32_t sp1_hunt_t[3] = {0u, 0u, 0u};
+static uint8_t  sp1_hunt_ti = 0u;
+static uint16_t sp1_hunt_edges = 0u;
+static int32_t  sp1_hunt_peak_err = 0;
+static uint8_t  sp1_hunt_latch_prev = 0u;
 #define SP1_COAST_D_DEFAULT 600u
 #define SP1_COAST_D_MIN     300u
 #define SP1_COAST_D_MAX    1500u
@@ -3494,6 +3534,7 @@ static void speed_and_limits(uint32_t dt_us)
        такте клампится, а согласование в передаче автомата — нет, и уставка
        могла бы оказаться выше потолка. */
     rpm_target = clamp(rpm_target, (int32_t)rpm_lo, (int32_t)rpm_hi);
+    sp1_hunt_req_rpm = rpm_target;   /* задание оператора до подмены */
 
     /* SP1 — чистая модель: ниже 400 об/мин она слепа и дёрганая.
        Ноль не трогаем — стоп по ручке должен работать. */
@@ -3501,10 +3542,20 @@ static void speed_and_limits(uint32_t dt_us)
         rpm_target < (int32_t)MC_SP1_MIN_RPM)
       rpm_target = (int32_t)MC_SP1_MIN_RPM;
 
+    /* Автомат восстановления подменяет только цель рампы, не задание. */
+    uint32_t hunt_down = ramp_step_down;
+    if (sp1_hunt_state == SP1_HUNT_DECEL ||
+        sp1_hunt_state == SP1_HUNT_WAIT_STOP ||
+        sp1_hunt_state == SP1_HUNT_LOCKOUT)
+    {
+      rpm_target = 0;
+      hunt_down = SP1_HUNT_RAMP_DOWN_STEP;
+    }
+
     if (rpm_ramp + (int32_t)ramp_step_up < rpm_target)
       rpm_ramp += (int32_t)ramp_step_up;
-    else if (rpm_ramp > rpm_target + (int32_t)ramp_step_down)
-      rpm_ramp -= (int32_t)ramp_step_down;
+    else if (rpm_ramp > rpm_target + (int32_t)hunt_down)
+      rpm_ramp -= (int32_t)hunt_down;
     else
       rpm_ramp = rpm_target;
     rpm_ramp = clamp(rpm_ramp, 0, (int32_t)rpm_hi);
@@ -5227,13 +5278,13 @@ static void telemetry(void)
       mc_cfg_dump_req = 0u;
       uint8_t ccur = jsel;
       int clen = snprintf(sbuf[ccur], sizeof(sbuf[ccur]),
-        "{\"cfg\":{\"eu\":%u,\"ei\":%u,\"uk\":%lu,\"uh\":%ld,\"cl\":%lu,\"ed\":%u,\"mt\":%u,\"uo\":%u}}\r\n",
+        "{\"cfg\":{\"eu\":%u,\"ei\":%u,\"uk\":%lu,\"uh\":%ld,\"cl\":%lu,\"ed\":%u,\"mt\":%u,\"uo\":%u,\"hv\":%u}}\r\n",
         (unsigned)(est_tau_u_ms ? est_tau_u_ms : 355u),
         (unsigned)(est_tau_i_ms ? est_tau_i_ms : 355u),
         (unsigned long)u_scale_pm, (long)u_hi_dv,
         (unsigned long)current_limit_set,
         (unsigned)mc_coast_fast, (unsigned)mc_model_tab_sel,
-        (unsigned)mc_u_force_calc);
+        (unsigned)mc_u_force_calc, (unsigned)sp1_hunt_enable);
       if (clen > 0 && clen < (int)sizeof(sbuf[ccur]))
       {
         if (CDC_Transmit_FS((uint8_t *)sbuf[ccur], (uint16_t)clen) == USBD_OK)
@@ -5295,10 +5346,11 @@ static void telemetry(void)
       "\"nc\":%u,\"nt\":%lu,\"nm\":%lu,"
       "\"tg\":%ld,\"rmp\":%ld,\"rs\":%u,\"rn\":%u,\"ht\":%u,"
       "\"uav\":%lu,\"iav\":%lu,\"wav\":%lu,\"west\":%ld,\"cut\":%u,\"dec\":%u,\"es\":%u,"
+      "\"hst\":%u,\"hn\":%u,\"hr\":%u,"
       "\"ksc\":%lu,\"sp\":%u,\"sps\":%u,\"st\":%u,"
       "\"soft\":%lu,\"ecnt\":%u,\"mfw\":\"%s\",\"stall\":%u,\"stblk\":%u,\"stms\":%lu,\"sthits\":%lu,"
       "\"srsn\":%u,\"srtm\":%lu,"
-      "\"swant\":%ld,\"sint\":%ld,\"wp\":%ld,\"ff\":%ld,\"sstk\":%lu,"
+      "\"swant\":%ld,\"sint\":%ld,\"wp\":%ld,\"ff\":%ld,"
       "\"cal\":%u,\"cali\":%lu,\"calpt\":%u,\"calpass\":%u,\"calwhy\":%u,\"sok\":%u,"
       "\"kl\":\"%s;%s\"}\r\n",
       (long)mc_i_meas, (unsigned long)mc_rms, (unsigned long)mc_pot_raw, (unsigned long)tq_pot_raw,
@@ -5351,13 +5403,14 @@ static void telemetry(void)
       (unsigned long)cal_u, (unsigned long)cal_i, (unsigned long)cal_w, (long)west,
       (unsigned)((spd_src == 1u && rpm_over_latch) ? 1u : 0u),
       (unsigned)sp1_coast_d_rpm_s, (unsigned)sp1_est_source,
+      (unsigned)sp1_hunt_state, (unsigned)sp1_hunt_events, (unsigned)sp1_hunt_restarts,
       (unsigned long)(est_scale * 1000.0f), (unsigned)spd_act, (unsigned)spd_src, (unsigned)cal_st,
       (unsigned long)soft_start, (unsigned)enc_ring_cnt, MCU_FW,
       (unsigned)sp1_stall_cond, (unsigned)sp1_stall_block,
       (unsigned long)sp1_stall_ms, (unsigned long)sp1_stall_hits,
       (unsigned)sp1_retry_reason, (unsigned long)sp1_retry_motion_ms,
       (long)sp_want, (long)sp_integral_fx,
-      (long)sp_want_pid, (long)sp_ff, (unsigned long)stack_now,
+      (long)sp_want_pid, (long)sp_ff,
       (unsigned)calx_state,
       (unsigned long)((calx_idx < CAL_NPTS) ? calx_i_ma[calx_idx] : 0u),
       (unsigned)calx_idx, (unsigned)calx_pass, (unsigned)calx_fail,
@@ -5504,6 +5557,200 @@ uint32_t mc_led_pattern(void)
 /* ==========================================================================
  *  ГЛАВНАЯ ЗАДАЧА
  * ========================================================================== */
+/* ==========================================================================
+ *  SP1: автомат восстановления после раскачки
+ *
+ *  Задача: после резкого сброса нагрузки контур в SP1 может уйти в
+ *  устойчивое гуляние (модель теряет связь с валом, срез и возврат тяги
+ *  идут циклами). Автомат ловит это по фронтам защёлки перелёта, плавно
+ *  сводит задание к нулю, дожидается останова и запускает мотор заново
+ *  штатным пуском. Включается только командой HV1 и только в SP1.
+ * ========================================================================== */
+static void sp1_hunt_step(uint32_t now_ms)
+{
+  /* Ручной стоп, авария, калибровка и режимы вне SP1 отменяют всё сразу. */
+  if (sp1_hunt_state == SP1_HUNT_LOCKOUT && !mc_inverter_on)
+    sp1_hunt_state = SP1_HUNT_IDLE;   /* новый ручной пуск снимает блокировку */
+
+  if (mc_trip != TRIP_NONE || !mc_inverter_on || mc_cal_busy() ||
+      ol_mode || tq_mode || spd_src != 1u)
+  {
+    if (sp1_hunt_state != SP1_HUNT_LOCKOUT) sp1_hunt_state = SP1_HUNT_IDLE;
+    sp1_hunt_stable_ms = now_ms;
+    sp1_hunt_win_ms = now_ms;
+    sp1_hunt_hold_ms = 0u;
+    sp1_hunt_edges = 0u;
+    sp1_hunt_peak_err = 0;
+    sp1_hunt_latch_prev = rpm_over_latch;
+    return;
+  }
+
+  /* HV0 не начинает новых циклов, но начатый доводит до останова. */
+  if (!sp1_hunt_enable &&
+      (sp1_hunt_state == SP1_HUNT_IDLE || sp1_hunt_state == SP1_HUNT_DETECT))
+  {
+    sp1_hunt_state = SP1_HUNT_IDLE;
+    sp1_hunt_stable_ms = now_ms;
+    sp1_hunt_hold_ms = 0u;
+    sp1_hunt_edges = 0u;
+    sp1_hunt_peak_err = 0;
+    sp1_hunt_latch_prev = rpm_over_latch;
+    return;
+  }
+
+  if (sp1_hunt_state == SP1_HUNT_LOCKOUT)
+  {
+    sp1_hunt_stable_ms = now_ms;
+    return;
+  }
+
+  uint8_t latch = rpm_over_latch;
+  int32_t req = sp1_hunt_req_rpm;
+  int32_t dreq = req - rpm_ramp;
+  if (dreq < 0) dreq = -dreq;
+
+  switch (sp1_hunt_state)
+  {
+    case SP1_HUNT_IDLE:
+      if (req >= SP1_HUNT_MIN_RPM && dreq <= SP1_HUNT_TARGET_CHANGE_RPM &&
+          soft_start >= (uint32_t)PWM_MAX)
+      {
+        if (sp1_hunt_stable_ms == 0u) sp1_hunt_stable_ms = now_ms;
+        if ((uint32_t)(now_ms - sp1_hunt_stable_ms) >= SP1_HUNT_STABLE_MS)
+        {
+          sp1_hunt_state = SP1_HUNT_DETECT;
+          sp1_hunt_win_ms = now_ms;
+          sp1_hunt_edges = 0u;
+          sp1_hunt_peak_err = 0;
+          sp1_hunt_latch_prev = latch;
+        }
+      }
+      else sp1_hunt_stable_ms = now_ms;
+      break;
+
+    case SP1_HUNT_DETECT:
+    {
+      int32_t e = mc_rpm_meas - mc_rpm_set;
+      if (e < 0) e = -e;
+      if (e > sp1_hunt_peak_err) sp1_hunt_peak_err = e;
+
+      if (latch && !sp1_hunt_latch_prev && sp1_hunt_edges < UINT16_MAX)
+        sp1_hunt_edges++;
+
+      if ((uint32_t)(now_ms - sp1_hunt_win_ms) >= SP1_HUNT_WINDOW_MS)
+      {
+        sp1_hunt_win_ms = now_ms;
+        sp1_hunt_edges = 0u;
+        sp1_hunt_peak_err = 0;
+      }
+
+      if (dreq > SP1_HUNT_TARGET_CHANGE_RPM)
+      {
+        sp1_hunt_state = SP1_HUNT_IDLE;   /* задание сменили вручную */
+        sp1_hunt_stable_ms = now_ms;
+      }
+      else if (sp1_hunt_edges >= SP1_HUNT_EDGES_MIN &&
+               sp1_hunt_peak_err > SP1_HUNT_PEAK_ERR_RPM)
+      {
+        sp1_hunt_resume_rpm = req;
+        sp1_hunt_peak_i = i_ff_slow;
+        if (sp1_hunt_events < UINT16_MAX) sp1_hunt_events++;
+        sp1_hunt_hold_ms = 0u;
+        sp1_hunt_state = SP1_HUNT_DECEL;
+      }
+      break;
+    }
+
+    case SP1_HUNT_DECEL:
+      if (rpm_ramp <= 0)
+      {
+        sp1_hunt_stop_ms = now_ms;
+        sp1_hunt_hold_ms = 0u;
+        sp1_hunt_state = SP1_HUNT_WAIT_STOP;
+      }
+      break;
+
+    case SP1_HUNT_WAIT_STOP:
+    {
+      int32_t a = mc_i_meas;
+      if (a < 0) a = -a;
+      uint8_t stopped = (mc_rpm_meas < SP1_HUNT_STOP_MEAS_RPM) &&
+                        (mc_rpm_enc < SP1_HUNT_STOP_ENC_RPM) &&
+                        (mc_rpm_enc > -SP1_HUNT_STOP_ENC_RPM) &&
+                        (mc_duty < SP1_STALL_DUTY) &&
+                        (a < SP1_STALL_I_CNT);
+      if (stopped)
+      {
+        if (sp1_hunt_hold_ms == 0u) sp1_hunt_hold_ms = now_ms;
+        if ((uint32_t)(now_ms - sp1_hunt_hold_ms) >= SP1_HUNT_STOP_HOLD_MS)
+        {
+          uint8_t recent = 0u;
+          for (uint8_t k = 0u; k < 3u; k++)
+            if ((uint32_t)(now_ms - sp1_hunt_t[k]) < SP1_HUNT_RESTART_WINDOW_MS)
+              recent++;
+
+          if (recent >= SP1_HUNT_RESTARTS_MAX)
+          {
+            sp1_hunt_state = SP1_HUNT_LOCKOUT;
+          }
+          else
+          {
+            sp1_hunt_t[sp1_hunt_ti] = now_ms;
+            sp1_hunt_ti = (uint8_t)((sp1_hunt_ti + 1u) % 3u);
+            if (sp1_hunt_restarts < UINT16_MAX) sp1_hunt_restarts++;
+            control_reset(1);            /* штатный пуск: soft_start, slew, PI */
+            sp1_hunt_hold_ms = 0u;
+            sp1_hunt_restart_ms = now_ms;
+            sp1_hunt_state = SP1_HUNT_RESTART;
+          }
+        }
+      }
+      else sp1_hunt_hold_ms = 0u;
+
+      if (sp1_hunt_state == SP1_HUNT_WAIT_STOP &&
+          (uint32_t)(now_ms - sp1_hunt_stop_ms) >= SP1_HUNT_STOP_TIMEOUT_MS)
+        sp1_hunt_state = SP1_HUNT_LOCKOUT;
+      break;
+    }
+
+    case SP1_HUNT_RESTART:
+    {
+      int32_t e = mc_rpm_meas - mc_rpm_set;
+      if (e < 0) e = -e;
+      if (soft_start >= (uint32_t)PWM_MAX && dreq <= 50 && e < 100)
+      {
+        if (sp1_hunt_hold_ms == 0u) sp1_hunt_hold_ms = now_ms;
+        if ((uint32_t)(now_ms - sp1_hunt_hold_ms) >= 1000u)
+        {
+          sp1_hunt_hold_ms = 0u;
+          sp1_hunt_stable_ms = now_ms;
+          sp1_hunt_state = SP1_HUNT_COOLDOWN;
+        }
+      }
+      else sp1_hunt_hold_ms = 0u;
+
+      if (sp1_hunt_state == SP1_HUNT_RESTART &&
+          (uint32_t)(now_ms - sp1_hunt_restart_ms) >= SP1_HUNT_RESTART_TIMEOUT_MS)
+        sp1_hunt_state = SP1_HUNT_LOCKOUT;
+      break;
+    }
+
+    case SP1_HUNT_COOLDOWN:
+      if ((uint32_t)(now_ms - sp1_hunt_stable_ms) >= SP1_HUNT_COOLDOWN_MS)
+      {
+        sp1_hunt_stable_ms = now_ms;
+        sp1_hunt_state = SP1_HUNT_IDLE;
+      }
+      break;
+
+    default:
+      sp1_hunt_state = SP1_HUNT_IDLE;
+      break;
+  }
+
+  sp1_hunt_latch_prev = latch;
+}
+
 void mc_task(void)
 {
   uint8_t processed = 0;
@@ -5774,7 +6021,13 @@ void mc_task(void)
            реальный интервал между вызовами контура (4432 мкс при SL=16).
            Второй раз не масштабировать: внутри speed_loop() шаг идёт в
            интегратор как есть, isc при SP_INT_EQ_DIV=0 равен 1. */
-        sp_want_pid = speed_loop(mc_rpm_set, mc_rpm_meas, i_max,
+        int32_t i_max_hunt = i_max;
+        if (sp1_hunt_state == SP1_HUNT_RESTART && sp1_hunt_peak_i > 0)
+        {
+          int32_t lim = sp1_hunt_peak_i + sp1_hunt_peak_i * 3 / 10;
+          if (i_max_hunt > lim) i_max_hunt = lim;
+        }
+        sp_want_pid = speed_loop(mc_rpm_set, mc_rpm_meas, i_max_hunt,
                                  dt_us * (speed_loop_div ? speed_loop_div : 4u));
         sp_want = sp_want_pid;
         sp_ff   = 0;    /* добавки нет, если прямая связь не работает */
@@ -5956,6 +6209,8 @@ void mc_task(void)
         if (i_ref_slew < 0) i_ref_slew = 0;
         mc_i_ref = i_ref_slew;
       }
+
+      sp1_hunt_step(HAL_GetTick());
 
       tq_ref_ramp = mc_i_meas;   /* бесшовный переход в тягу */
       tq_hold_us = 0;
