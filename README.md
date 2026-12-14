@@ -72,7 +72,7 @@
 firmware/Core/Src/mc.c        — модель, оценщик, AT, доверие датчику, защиты
 firmware/Core/Src/mc_cmd.c    — команды (UK, UH, UO, UZ, US, AT/AX/AR/AS)
 firmware/Core/Inc/mc.h        — общие объявления
-panel/esp8266_ap_sensorless.ino — панель 2.78-sens (HTML внутри)
+panel/esp8266_ap_sensorless.ino — панель 2.79-sens (HTML внутри)
 docs/                         — описание, разборы, проблемы, вопросы
 logs/                         — телеметрия (CSV)
 ```

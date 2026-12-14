@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.78     2026-12-13      кадр короче (лимит 1440), связь не рвётся при нагрузке
+   ВЕРСИЯ ПАНЕЛИ 2.79     2026-12-14      блок «Модель»: ползунки EU/EI/UK/UH/CL, ED/MT/UO, профили и легенда
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -157,7 +157,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.78-sens"
+#define FW_VERSION      "2.79-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -543,6 +543,10 @@ canvas{width:100%;height:150px;display:block}
 .ztab input{width:100%;padding:4px 6px;font-size:12px}
 #termOut{font:11px/1.5 ui-monospace,Consolas,monospace;color:var(--dim);max-height:130px;overflow:auto;background:#0d1218;border:1px solid var(--line);border-radius:8px;padding:8px;margin-top:8px;white-space:pre-wrap}
 #csvBtn.on,#fastBtn.on{background:#3a331d;border-color:var(--warn);color:var(--warn)}
+input[type=range]{width:100%;accent-color:#4aa3ff;margin:4px 0}
+.modgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px 16px}
+.modgrid .f b{float:right;color:var(--txt)}
+#modMsg{margin:6px 0 0;color:var(--dim);font-size:12px}
 .hint{color:var(--dim);font-size:12px;margin:8px 0 0}
 ul.legend{margin:6px 0 0;padding:0;list-style:none;font-size:11px;line-height:1.55;color:var(--dim)}
 ul.legend li{display:flex;gap:6px}
@@ -799,6 +803,47 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
         <button class="pri" id="smoothGo">Применить</button>
         <button data-cmd="w">Сохранить в Flash</button>
       </div>
+    </div>
+
+    <div class="card wide">
+      <h2>Модель: фильтры и шкала</h2>
+      <div class="modgrid">
+        <label class="f">EU, мс <b id="euV">355</b>
+          <input type="range" id="euR" min="200" max="500" step="25" value="355"></label>
+        <label class="f">EI, мс <b id="eiV">355</b>
+          <input type="range" id="eiR" min="200" max="500" step="25" value="355"></label>
+        <label class="f">UK, ‰ <b id="ukV">1480</b>
+          <input type="range" id="ukR" min="1300" max="1700" step="20" value="1480"></label>
+        <label class="f">UH, дВ <b id="uhV">600</b>
+          <input type="range" id="uhR" min="400" max="800" step="25" value="600"></label>
+        <label class="f">CL, отсч. <b id="clV">2003</b>
+          <input type="range" id="clR" min="834" max="2500" step="50" value="2003"></label>
+        <label class="f">ED
+          <select id="edS" style="width:100%"><option value="0">ED0 — 2 с</option><option value="1" selected>ED1 — 0.7 с</option></select></label>
+        <label class="f">MT
+          <select id="mtS" style="width:100%"><option value="0">MT0 — заводская</option><option value="1">MT1 — калиброванная</option></select></label>
+        <label class="f">UO
+          <select id="uoS" style="width:100%"><option value="0">UO0 — датчик</option><option value="1" selected>UO1 — формула</option></select></label>
+      </div>
+      <p id="modMsg">—</p>
+      <div class="btns" style="margin-top:8px">
+        <button class="pri" id="modGo">Применить</button>
+        <button id="modBase">Профиль: базовый</button>
+        <button id="modBal">Баланс 300</button>
+        <button id="modFast">Быстрый 250</button>
+      </div>
+      <ul class="legend">
+        <li><b>EU</b> — фильтр напряжения в оценщике, мс. Больше — глаже, но модель опаздывает.</li>
+        <li><b>EI</b> — фильтр тока, мс. Меньше — быстрее реакция; ниже 300 на холостых начинается болтанка (красное значение).</li>
+        <li><b>UK</b> — масштаб шкалы модели, 1480 — рабочая точка; больше — модель считает выше.</li>
+        <li><b>UH</b> — потолок по измеренному напряжению, дВ (600 = 60 В).</li>
+        <li><b>CL</b> — ограничение тока, отсчёты АЦП (2003 ≈ 2.4 А). Менять только на остановленном моторе.</li>
+        <li><b>ED</b> — забывание оценки на выбеге: ED0 — 2 с, ED1 — 0.7 с.</li>
+        <li><b>MT</b> — таблица kФ: MT0 заводская, MT1 калиброванная.</li>
+        <li><b>UO</b> — источник напряжения: UO0 датчик, UO1 формула.</li>
+        <li><b>EU/EI/ED</b> живут в RAM: после перезагрузки вернутся 355/355/ED1. UK/UH сохраняются командой «Сохранить в Flash».</li>
+        <li><b>Применить</b> отправляет команды по одной. На вращающемся моторе меняются только EU/EI/ED; UK/UH/CL/MT/UO — на остановленном.</li>
+      </ul>
     </div>
 
     <div class="card wide">
@@ -2151,6 +2196,28 @@ mselFill();
 $('log').onclick=function(){ logOn=!logOn; this.textContent=logOn?'СТОП ЗАПИСИ':'ЗАПИСЬ CSV'; $('msg').textContent=logOn?'запись начата':'запись остановлена'; };
 $('dl').onclick=function(){ var head='t,rpm,cur_a,target_a,cal,pt,pass,why,sok,trip,umv_mv,uraw,uok2,uval\n'; var blob=new Blob([head+rows.join('\n')+'\n'],{type:'text/csv;charset=utf-8'}); var a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='cal-'+new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')+'.csv'; a.click(); };
 async function tick(){ try{ var r=await fetch('/api/data',{cache:'no-store'}); var j=await r.json(); if(j && j.rpm!==undefined){ st=j; var I=(j.cur||0)/IC, T=(j.cali||0)/1000; $('cur').textContent=fmt(I,2); $('tgt').textContent=fmt(T,2); $('tgtma').textContent=(j.cali!==undefined?j.cali:'—'); $('set').textContent=fmt(j.rpm_set,0); $('rpm').textContent=fmt(j.rpm,0); $('st').textContent=ST[j.cal]||j.cal; $('pt').textContent=(j.calpt!==undefined?j.calpt:'—'); $('why').textContent=j.calwhy?('why: '+(WHY[j.calwhy]||j.calwhy)):''; $('pass').textContent=j.calpass?'PASS':''; $('sok').textContent=j.sok?'FLASH OK':''; $('trip').textContent=j.trip||0; $('umv').textContent=(j.umv===undefined?'—':(j.umv/1000).toFixed(2)); $('uraw').textContent=(j.uraw===undefined?'—':j.uraw); $('uok2').textContent=(j.uok2===undefined?'—':(j.uok2?'ОК':'НЕТ')); $('uval').textContent=(j.uval===undefined?'—':(j.uval?'ДА':'НЕТ')); $('th').textContent=(j.th===undefined?'—':(j.th/10).toFixed(1)); $('thp').textContent=(j.thp===undefined?'—':(j.thp/10).toFixed(0)); if(logOn && rows.length<20000){ rows.push([(Date.now()/1000).toFixed(2), j.rpm, I.toFixed(3), T.toFixed(3), j.cal, j.calpt, j.calpass, j.calwhy, j.sok, j.trip, j.umv, j.uraw, j.uok2, j.uval].join(',')); } } }catch(e){} setTimeout(tick,200); }
+/* --- Блок «Модель»: ползунки и профили -------------------------------- */
+function modLbl(id,out){ var r=$(id),o=$(out); if(!r||!o) return;
+  var f=function(){ o.textContent=r.value; if(id==='eiR'){ o.style.color=(Number(r.value)<300)?'#ff6b6b':''; } };
+  r.oninput=f; f(); }
+modLbl('euR','euV'); modLbl('eiR','eiV'); modLbl('ukR','ukV'); modLbl('uhR','uhV'); modLbl('clR','clV');
+async function modApply(){
+  var eu=Number($('euR').value), ei=Number($('eiR').value);
+  var uk=Number($('ukR').value), uh=Number($('uhR').value), cl=Number($('clR').value);
+  var ed=$('edS').value, mt=$('mtS').value, uo=$('uoS').value;
+  var on = !!(st && st.on);
+  var list = ['EU'+eu,'EI'+ei,'ED'+ed];
+  if(!on) list = list.concat(['UK'+uk,'UH'+uh,'CL'+cl,'MT'+mt,'UO'+uo]);
+  $('modMsg').textContent = on ? 'мотор вращается: EU/EI/ED применены, UK/UH/CL/MT/UO — на остановленном' : 'применяю…';
+  for(var i=0;i<list.length;i++){ await cmd(list[i]); await new Promise(function(r){setTimeout(r,80)}); }
+  $('modMsg').textContent = 'отправлено: '+list.join(' ');
+}
+$('modGo').onclick=modApply;
+function modProf(eu,ei,ed){ $('euR').value=eu; $('eiR').value=ei; $('edS').value=ed;
+  $('euR').dispatchEvent(new Event('input')); $('eiR').dispatchEvent(new Event('input')); modApply(); }
+$('modBase').onclick=function(){ modProf(355,355,'0'); };
+$('modBal').onclick=function(){ modProf(300,300,'0'); };
+$('modFast').onclick=function(){ modProf(250,250,'1'); };
 tick();
 </script>
 </body></html>)HTML";
