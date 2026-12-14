@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens28"
+#define MCU_FW "30c84c5-usens29"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -5570,13 +5570,11 @@ uint32_t mc_led_pattern(void)
  * ========================================================================== */
 static void sp1_hunt_step(uint32_t now_ms)
 {
-  /* Ручной стоп, авария, калибровка и режимы вне SP1 отменяют всё сразу. */
-  if (sp1_hunt_state == SP1_HUNT_LOCKOUT && !mc_inverter_on)
-    sp1_hunt_state = SP1_HUNT_IDLE;   /* новый ручной пуск снимает блокировку */
-
-  uint8_t hunting = (sp1_hunt_state == SP1_HUNT_DECEL ||
+  uint8_t hunting = (sp1_hunt_state == SP1_HUNT_DETECT ||
+                     sp1_hunt_state == SP1_HUNT_DECEL ||
                      sp1_hunt_state == SP1_HUNT_WAIT_STOP ||
-                     sp1_hunt_state == SP1_HUNT_RESTART);
+                     sp1_hunt_state == SP1_HUNT_RESTART ||
+                     sp1_hunt_state == SP1_HUNT_COOLDOWN);
 
   if (mc_trip != TRIP_NONE || mc_cal_busy() ||
       ol_mode || tq_mode || spd_src != 1u)
@@ -5595,8 +5593,8 @@ static void sp1_hunt_step(uint32_t now_ms)
 
   if (!mc_inverter_on)
   {
-    /* Ручной стоп отменяет цикл; новый ON снимет LOCKOUT выше. */
-    if (sp1_hunt_state != SP1_HUNT_LOCKOUT) sp1_hunt_state = SP1_HUNT_IDLE;
+    /* Ручной стоп отменяет цикл и снимает LOCKOUT: новый ON снова разрешён. */
+    sp1_hunt_state = SP1_HUNT_IDLE;
     sp1_hunt_stable_ms = now_ms;
     sp1_hunt_win_ms = now_ms;
     sp1_hunt_hold_ms = 0u;
@@ -5968,6 +5966,7 @@ void mc_task(void)
       if (i_clip > cap) i_clip = cap;
     }
     if (sp_want > i_clip) sp_want = i_clip;
+    if (sp_want_pid > i_clip) sp_want_pid = i_clip;
     if (i_ref_slew > i_clip) i_ref_slew = i_clip;
 
     /* --- Переход ТЯГА -> КОНТУР СКОРОСТИ ---------------------------------
@@ -6201,9 +6200,11 @@ void mc_task(void)
          Гистерезис MC_HOLD_HYST убирает дребезг floor у самой уставки. */
       if (spd_act && mc_inverter_on && mc_rpm_meas > 200 &&
           mc_rpm_meas < mc_rpm_set - MC_HOLD_HYST &&
+          sp1_hunt_state != SP1_HUNT_DETECT &&
           sp1_hunt_state != SP1_HUNT_DECEL &&
           sp1_hunt_state != SP1_HUNT_WAIT_STOP &&
           sp1_hunt_state != SP1_HUNT_RESTART &&
+          sp1_hunt_state != SP1_HUNT_COOLDOWN &&
           sp1_hunt_state != SP1_HUNT_LOCKOUT)
       {
         int32_t fl = i_max / 10;      /* от действующего предела (режим 2) */
@@ -6254,6 +6255,7 @@ void mc_task(void)
       {
         int32_t cap = sp1_hunt_peak_i + sp1_hunt_peak_i * 3 / 10;
         if (sp_want > cap) sp_want = cap;
+        if (sp_want_pid > cap) sp_want_pid = cap;
         if (mc_i_ref > cap) mc_i_ref = cap;
         if (i_ref_slew > cap) i_ref_slew = cap;
       }
