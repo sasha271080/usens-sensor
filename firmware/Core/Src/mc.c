@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens39"
+#define MCU_FW "30c84c5-usens40"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -1533,6 +1533,7 @@ static void gains_update(int32_t rpm)
 #define SP1_HUNT_COOLDOWN_MS      10000u
 #define SP1_HUNT_RESTARTS_MAX     3u
 #define SP1_HUNT_RESTART_WINDOW_MS 600000u
+#define SP1_HUNT_RESTARTS_CAP     16u
 #define SP1_HUNT_TARGET_CHANGE_RPM 50
 #define SP1_HUNT_MOTION_RPM        250
 #define SP1_HUNT_CONFIRM_MS        300u
@@ -1558,7 +1559,7 @@ static uint32_t sp1_hunt_win_ms = 0u;
 static uint32_t sp1_hunt_stop_ms = 0u;
 static uint32_t sp1_hunt_restart_ms = 0u;
 static uint32_t sp1_hunt_hold_ms = 0u;
-static uint32_t sp1_hunt_t[3] = {0u, 0u, 0u};
+static uint32_t sp1_hunt_t[SP1_HUNT_RESTARTS_CAP] = {0u};
 static uint8_t  sp1_hunt_t_count = 0u;
 static int32_t  sp1_hunt_base_req = 0;
 static uint8_t  sp1_hunt_ti = 0u;
@@ -5446,6 +5447,14 @@ static void telemetry(void)
     }
 
 
+    uint16_t hunt_recent = 0u;
+    for (uint16_t k = 0u; k < sp1_hunt_t_count; k++)
+      if ((uint32_t)(HAL_GetTick() - sp1_hunt_t[k]) <
+          HCFG(SP1_HCFG_RESTART_WINDOW_MS))
+        hunt_recent++;
+    uint16_t hunt_lim = (uint16_t)HCFG(SP1_HCFG_RESTART_LIMIT);
+    uint16_t hunt_left = (hunt_recent < hunt_lim) ? (uint16_t)(hunt_lim - hunt_recent) : 0u;
+
     int len = snprintf(sbuf[jsel], sizeof(sbuf[jsel]),
       "{\"cur\":%ld,\"rms\":%lu,\"pot\":%lu,\"tqp\":%lu,\"rpm\":%ld,\"rpm_set\":%ld,\"renc\":%ld,\"eq\":%u,"
       "\"limit\":%lu,\"auto\":%u,\"rip\":%u,\"on\":%u,\"on_sw\":%u,\"ul\":%u,\"cl\":%lu,\"cls\":%lu,\"dl\":%u,"
@@ -5475,7 +5484,7 @@ static void telemetry(void)
       "\"nc\":%u,\"nt\":%lu,\"nm\":%lu,"
       "\"tg\":%ld,\"rmp\":%ld,\"rs\":%u,\"rn\":%u,\"ht\":%u,"
       "\"uav\":%lu,\"iav\":%lu,\"wav\":%lu,\"west\":%ld,\"cut\":%u,\"dec\":%u,\"es\":%u,"
-      "\"hst\":%u,\"hn\":%u,\"hr\":%u,\"hat\":%u,\"hph\":%u,"
+      "\"hst\":%u,\"hn\":%u,\"hr\":%u,\"hrl\":%u,\"hat\":%u,\"hph\":%u,"
       "\"ksc\":%lu,\"sp\":%u,\"sps\":%u,\"st\":%u,"
       "\"soft\":%lu,\"ecnt\":%u,\"mfw\":\"%s\",\"stall\":%u,\"stblk\":%u,\"stms\":%lu,\"sthits\":%lu,"
       "\"srsn\":%u,\"srtm\":%lu,"
@@ -5532,6 +5541,7 @@ static void telemetry(void)
       (unsigned)((spd_src == 1u && rpm_over_latch) ? 1u : 0u),
       (unsigned)sp1_coast_d_rpm_s, (unsigned)sp1_est_source,
       (unsigned)sp1_hunt_state, (unsigned)sp1_hunt_events, (unsigned)sp1_hunt_restarts,
+      (unsigned)hunt_left,
       (unsigned)sp1_hunt_attempt, (unsigned)sp1_hunt_phase,
       (unsigned long)(est_scale * 1000.0f), (unsigned)spd_act, (unsigned)spd_src, (unsigned)cal_st,
       (unsigned long)soft_start, (unsigned)enc_ring_cnt, MCU_FW,
@@ -5719,9 +5729,8 @@ static void sp1_hunt_step(uint32_t now_ms)
 
   if (!mc_inverter_on)
   {
-    /* Ручной стоп отменяет цикл и снимает LOCKOUT: новый ON снова разрешён.
-       Окно ограничения рестартов тоже начинается заново — 3 перезапуска
-       считаются на один сеанс работы, а не на всю десятиминутку. */
+    /* Ручной стоп отменяет цикл и снимает LOCKOUT; история лимита
+       сохраняется, иначе OFF/ON обходил бы защиту от частых пусков. */
     sp1_hunt_state = SP1_HUNT_IDLE;
     sp1_hunt_stable_ms = now_ms;
     sp1_hunt_win_ms = now_ms;
@@ -5729,11 +5738,6 @@ static void sp1_hunt_step(uint32_t now_ms)
     sp1_hunt_edges = 0u;
     sp1_hunt_peak_err = 0;
     sp1_hunt_latch_prev = rpm_over_latch;
-    sp1_hunt_t_count = 0u;
-    sp1_hunt_ti = 0u;
-    sp1_hunt_t[0] = 0u;
-    sp1_hunt_t[1] = 0u;
-    sp1_hunt_t[2] = 0u;
     return;
   }
 
@@ -5855,8 +5859,9 @@ static void sp1_hunt_step(uint32_t now_ms)
           else
           {
             sp1_hunt_t[sp1_hunt_ti] = now_ms;
-            sp1_hunt_ti = (uint8_t)((sp1_hunt_ti + 1u) % 3u);
-            if (sp1_hunt_t_count < HCFG(SP1_HCFG_RESTART_LIMIT))
+            sp1_hunt_ti = (uint8_t)((sp1_hunt_ti + 1u) % SP1_HUNT_RESTARTS_CAP);
+            if (sp1_hunt_t_count < HCFG(SP1_HCFG_RESTART_LIMIT) &&
+                sp1_hunt_t_count < SP1_HUNT_RESTARTS_CAP)
               sp1_hunt_t_count++;
             if (sp1_hunt_restarts < UINT16_MAX) sp1_hunt_restarts++;
             control_reset(1);            /* штатный пуск: soft_start, slew, PI */

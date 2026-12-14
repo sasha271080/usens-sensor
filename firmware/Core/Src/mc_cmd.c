@@ -243,7 +243,7 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
         case SP1_HCFG_RETRY_PAUSE_MS:   valid = (val <= 3600000u); break;
         case SP1_HCFG_RESTART_TIMEOUT_MS: valid = (val >= 100u && val <= 3600000u); break;
         case SP1_HCFG_POST_START_MS:    valid = (val <= 3600000u); break;
-        case SP1_HCFG_RESTART_LIMIT:    valid = (val >= 1u && val <= 100u); break;
+        case SP1_HCFG_RESTART_LIMIT:    valid = (val >= 1u && val <= 16u); break;
         case SP1_HCFG_RESTART_WINDOW_MS: valid = (val <= 3600000u); break;
         case SP1_HCFG_RESTART_I_PCT:    valid = (val >= 1u && val <= 200u); break;
         case SP1_HCFG_HV:               valid = (val <= 1u); break;
