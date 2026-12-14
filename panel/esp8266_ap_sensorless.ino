@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.87     2026-12-14      Белый список: CG/FT/HV/ED — раньше панель их не пропускала (HTTP 400)
+   ВЕРСИЯ ПАНЕЛИ 2.88     2026-12-14      Раздел «Автомат»: профиль HG/HS/HD, сохраняемый в отдельный блок Flash
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -157,7 +157,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.87-sens"
+#define FW_VERSION      "2.88-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -851,6 +851,42 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
       </ul>
     </div>
 
+    <div class="card wide" id="huntCard">
+      <div class="chartbar"><h2>Автомат восстановления (HV)</h2><span id="huntMsg" class="hint">профиль из прошивки</span></div>
+      <div class="modgrid">
+        <label class="f">min_rpm <input type="number" id="h0" min="100" max="10000" step="10"></label>
+        <label class="f">stable_ms <input type="number" id="h1" min="0" max="600000" step="100"></label>
+        <label class="f">window_ms <input type="number" id="h2" min="100" max="3600000" step="100"></label>
+        <label class="f">edges <input type="number" id="h3" min="1" max="100" step="1"></label>
+        <label class="f">peak_err_rpm <input type="number" id="h4" min="0" max="5000" step="10"></label>
+        <label class="f">ramp_down <input type="number" id="h5" min="1" max="1000" step="1"></label>
+        <label class="f">stop_model_rpm <input type="number" id="h6" min="0" max="2000" step="10"></label>
+        <label class="f">stop_enc_rpm <input type="number" id="h7" min="0" max="2000" step="10"></label>
+        <label class="f">stop_duty <input type="number" id="h8" min="0" max="1000" step="1"></label>
+        <label class="f">stop_hold_ms <input type="number" id="h9" min="0" max="60000" step="100"></label>
+        <label class="f">stop_timeout_ms <input type="number" id="h10" min="0" max="3600000" step="100"></label>
+        <label class="f">first_delay_ms <input type="number" id="h11" min="0" max="3600000" step="100"></label>
+        <label class="f">kick_pct <input type="number" id="h12" min="1" max="100" step="1"></label>
+        <label class="f">kick_ms <input type="number" id="h13" min="50" max="60000" step="50"></label>
+        <label class="f">attempts <input type="number" id="h14" min="1" max="10" step="1"></label>
+        <label class="f">retry_pause_ms <input type="number" id="h15" min="0" max="3600000" step="100"></label>
+        <label class="f">restart_timeout_ms <input type="number" id="h16" min="100" max="3600000" step="100"></label>
+        <label class="f">post_start_ms <input type="number" id="h17" min="0" max="3600000" step="100"></label>
+        <label class="f">restart_limit <input type="number" id="h18" min="1" max="100" step="1"></label>
+        <label class="f">restart_window_ms <input type="number" id="h19" min="0" max="3600000" step="100"></label>
+        <label class="f">restart_i_pct <input type="number" id="h20" min="1" max="200" step="1"></label>
+      </div>
+      <label class="hint" style="display:flex;gap:8px;align-items:center;margin:8px 0">
+        <input type="checkbox" id="h21"> HV — автомат включён
+      </label>
+      <div class="btns">
+        <button class="pri" id="huntGet">Прочитать</button>
+        <button class="pri" id="huntApply">Применить</button>
+        <button id="huntSave">Сохранить в Flash</button>
+        <button id="huntReset">Заводской профиль</button>
+      </div>
+    </div>
+
     <div class="card wide">
       <div class="chartbar">
         <h2>Зоны ПИД</h2>
@@ -1158,6 +1194,7 @@ async function poll(){
     var age=parseInt(r.headers.get('X-Frame-Age')||'0',10)||0;
     var j=JSON.parse(await r.text());
     if(j && j.cfg){ window.cfg=j.cfg; if(window.onCfg) window.onCfg(j.cfg); return; }
+    if(j && j.hg){ window.hg=j.hg; if(window.onHg) window.onHg(j); return; }
     if(j && (j.fta || j.ftb)){
       if(j.fs!==undefined && j.fs!==window.fastSeq){ window.fastSeq=j.fs; window.fastRows=[]; window.fastGotA=false; window.fastGotB=false; }
       if(!window.fastRows) window.fastRows=[];
@@ -1863,6 +1900,52 @@ $('hvChk').onchange=function(){ window.cfg=null; hvPend=true;
   setTimeout(modAsk,400); };
 try{ if(localStorage.getItem('hv')==='1') $('hvChk').checked=true; }catch(e){}
 if($('hvChk').checked){ cmd('HV1'); hvPend=true; setTimeout(modAsk,600); }
+var huntDirty=false, huntSavePending=false;
+function huntAsk(){ window.hg=null; return cmd('HG'); }
+window.onHg=function(j){
+  var a=j.hg||[];
+  if(!huntDirty){
+    for(var i=0;i<21;i++){ var e=$('h'+i); if(e&&a[i]!==undefined) e.value=a[i]; }
+  }
+  if($('h21')&&a[21]!==undefined) $('h21').checked=!!a[21];
+  if(huntSavePending){
+    huntSavePending=false;
+    $('huntMsg').textContent=j.save?('сохранено · CRC '+j.crc):'сохранение отклонено';
+  } else if(!huntDirty){
+    $('huntMsg').textContent='профиль из прошивки';
+  }
+};
+for(var hi=0;hi<=21;hi++){
+  (function(id){ var he=$(id); if(he){ he.addEventListener('input',function(){ huntDirty=true; }); } })('h'+hi);
+}
+$('huntGet').onclick=function(){ huntDirty=false; huntAsk(); $('huntMsg').textContent='читаю профиль…'; };
+$('huntApply').onclick=async function(){
+  var list=[];
+  for(var i=0;i<21;i++){ var e=$('h'+i); if(e) list.push('HS'+i+','+parseInt(e.value,10)); }
+  list.push($('h21').checked?'HV1':'HV0');
+  for(var k=0;k<list.length;k++){
+    var ok=await cmd(list[k]);
+    if(!ok){ $('huntMsg').textContent='не отправлено: '+list[k]; return; }
+    await new Promise(function(r){setTimeout(r,40)});
+  }
+  huntDirty=false;
+  $('huntMsg').textContent='отправлено — читаю подтверждение';
+  setTimeout(huntAsk,300);
+};
+$('huntSave').onclick=async function(){
+  huntSavePending=true;
+  var ok=await cmd('w');
+  if(!ok){ huntSavePending=false; $('huntMsg').textContent='сохранение не принято'; return; }
+  $('huntMsg').textContent='сохраняю Flash…';
+  setTimeout(huntAsk,700);
+};
+$('huntReset').onclick=async function(){
+  var ok=await cmd('HD');
+  if(!ok){ $('huntMsg').textContent='сброс не принят'; return; }
+  huntSavePending=true; huntDirty=false;
+  $('huntMsg').textContent='сбрасываю профиль…';
+  setTimeout(huntAsk,800);
+};
 
 poll(); info(); drawAll();
 window.addEventListener('resize',drawAll);
@@ -2054,7 +2137,19 @@ static bool cmdAllowed(const String &c)
             s[0] == 'r' || s[0] == 's' || s[0] == 'w' ||
             (s[0] >= '0' && s[0] <= '3'));
 
-  static const char *WORD[] = { "ON", "OF", "HB", "RP", "PG", "RS", "ZD", "ZR", "ZP", "UZ", "CF", "EL", "AT", "AX", "AR", "AS", "MD", "MX", "CG", "FT" };
+  /* HS<index>,<value> — одна запятая и только цифры. */
+  if (n > 3 && s[0] == 'H' && s[1] == 'S')
+  {
+    size_t comma = 0;
+    for (size_t i = 2; i < n; i++)
+      if (s[i] == ',') { comma = i; break; }
+    if (comma == 0 || comma == 2 || comma == n - 1) return false;
+    for (size_t i = 2; i < n; i++)
+      if (i != comma && (s[i] < '0' || s[i] > '9')) return false;
+    return true;
+  }
+
+  static const char *WORD[] = { "ON", "OF", "HB", "RP", "PG", "RS", "ZD", "ZR", "ZP", "UZ", "CF", "EL", "AT", "AX", "AR", "AS", "MD", "MX", "CG", "FT", "HG", "HD" };
   for (size_t i = 0; i < sizeof(WORD) / sizeof(WORD[0]); i++)
     if (c == WORD[i]) return true;
 

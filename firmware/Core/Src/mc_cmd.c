@@ -197,8 +197,70 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   /* CG — выдать текущие EU/EI/UK/UH/CL/ED/MT/UO кадром cfg.
      Отдельный код: CF занят сбросом настроек (см. выше). */
   if (match(buf, len, "CG", 2)) { mc_cfg_dump_req = 1u; return; }
+  /* HG — выдать профиль автомата кадром hg[22]. */
+  if (match(buf, len, "HG", 2) && len == 2) { mc_hunt_dump_req = 1u; return; }
+  /* HS<индекс>,<значение> — изменить профиль в RAM (сохранение — w). */
+  if (match(buf, len, "HS", 2) && len > 3)
+  {
+    uint32_t idx = 0u, val = 0u;
+    uint32_t seen = 0u, idxd = 0u, vald = 0u, okp = 1u;
+    for (uint32_t i = 2u; i < len; i++)
+    {
+      uint8_t c = buf[i];
+      if (c == ',' && !seen) { seen = 1u; continue; }
+      if (c < '0' || c > '9') { okp = 0u; break; }
+      if (!seen)
+      {
+        if (++idxd > 2u) { okp = 0u; break; }
+        idx = idx * 10u + (uint32_t)(c - '0');
+      }
+      else
+      {
+        if (++vald > 7u) { okp = 0u; break; }
+        val = val * 10u + (uint32_t)(c - '0');
+      }
+    }
+    if (okp && seen && idxd && vald && idx < SP1_HUNT_CFG_N)
+    {
+      uint8_t valid = 0u;
+      switch (idx)
+      {
+        case SP1_HCFG_MIN_RPM:          valid = (val >= 100u && val <= 10000u); break;
+        case SP1_HCFG_STABLE_MS:        valid = (val <= 600000u); break;
+        case SP1_HCFG_WINDOW_MS:        valid = (val >= 100u && val <= 3600000u); break;
+        case SP1_HCFG_EDGES:            valid = (val >= 1u && val <= 100u); break;
+        case SP1_HCFG_PEAK_ERR_RPM:     valid = (val <= 5000u); break;
+        case SP1_HCFG_RAMP_DOWN:        valid = (val >= 1u && val <= 1000u); break;
+        case SP1_HCFG_STOP_MODEL_RPM:   valid = (val <= 2000u); break;
+        case SP1_HCFG_STOP_ENC_RPM:     valid = (val <= 2000u); break;
+        case SP1_HCFG_STOP_DUTY:        valid = (val <= 1000u); break;
+        case SP1_HCFG_STOP_HOLD_MS:     valid = (val <= 60000u); break;
+        case SP1_HCFG_STOP_TIMEOUT_MS:  valid = (val <= 3600000u); break;
+        case SP1_HCFG_FIRST_DELAY_MS:   valid = (val <= 3600000u); break;
+        case SP1_HCFG_KICK_PCT:         valid = (val >= 1u && val <= 100u); break;
+        case SP1_HCFG_KICK_MS:          valid = (val >= 50u && val <= 60000u); break;
+        case SP1_HCFG_ATTEMPTS:         valid = (val >= 1u && val <= 10u); break;
+        case SP1_HCFG_RETRY_PAUSE_MS:   valid = (val <= 3600000u); break;
+        case SP1_HCFG_RESTART_TIMEOUT_MS: valid = (val >= 100u && val <= 3600000u); break;
+        case SP1_HCFG_POST_START_MS:    valid = (val <= 3600000u); break;
+        case SP1_HCFG_RESTART_LIMIT:    valid = (val >= 1u && val <= 100u); break;
+        case SP1_HCFG_RESTART_WINDOW_MS: valid = (val <= 3600000u); break;
+        case SP1_HCFG_RESTART_I_PCT:    valid = (val >= 1u && val <= 200u); break;
+        case SP1_HCFG_HV:               valid = (val <= 1u); break;
+        default: break;
+      }
+      if (valid) mc_hunt_cfg_set((uint8_t)idx, val);
+    }
+    return;
+  }
+  /* HD — профиль к заводским и отложенное сохранение. */
+  if (match(buf, len, "HD", 2) && len == 2)
+  {
+    if (!mc_cal_busy()) { mc_hunt_cfg_defaults(); mc_cfg_save_req = 1u; }
+    return;
+  }
   /* HV0/HV1 — автомат восстановления после раскачки (SP1). */
-  if (match(buf, len, "HV", 2) && len >= 3) { if (mc_cal_busy()) return; sp1_hunt_enable = (buf[2] == '1') ? 1u : 0u; return; }
+  if (match(buf, len, "HV", 2) && len >= 3) { if (mc_cal_busy()) return; mc_hunt_cfg_set(SP1_HCFG_HV, (buf[2] == '1') ? 1u : 0u); return; }
   /* ED0/ED1 — забывание оценки на выбеге: 0 — tau 2 с, 1 — 0.7 с. */
   if (match(buf, len, "ED", 2) && len >= 3) { mc_coast_fast = (buf[2] == (char)0x30) ? 0u : 1u; return; }
   /* ADxxx — задержка авторазблокировки после старта, мс (0 = только UL1) */

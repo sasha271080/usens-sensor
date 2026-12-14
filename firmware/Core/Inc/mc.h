@@ -169,6 +169,23 @@ extern volatile uint8_t  spd_src;     /* 0 энкодер, 1 модель, 2 а�
 extern volatile uint8_t  spd_act;     /* что реально работает сейчас */
 void mc_hunt_reset(void);
 extern volatile uint8_t  sp1_hunt_enable;  /* HV1 — автомат восстановления после раскачки */
+#define SP1_HUNT_CFG_N 22u
+enum {
+  SP1_HCFG_MIN_RPM = 0, SP1_HCFG_STABLE_MS, SP1_HCFG_WINDOW_MS,
+  SP1_HCFG_EDGES, SP1_HCFG_PEAK_ERR_RPM, SP1_HCFG_RAMP_DOWN,
+  SP1_HCFG_STOP_MODEL_RPM, SP1_HCFG_STOP_ENC_RPM, SP1_HCFG_STOP_DUTY,
+  SP1_HCFG_STOP_HOLD_MS, SP1_HCFG_STOP_TIMEOUT_MS, SP1_HCFG_FIRST_DELAY_MS,
+  SP1_HCFG_KICK_PCT, SP1_HCFG_KICK_MS, SP1_HCFG_ATTEMPTS,
+  SP1_HCFG_RETRY_PAUSE_MS, SP1_HCFG_RESTART_TIMEOUT_MS,
+  SP1_HCFG_POST_START_MS, SP1_HCFG_RESTART_LIMIT,
+  SP1_HCFG_RESTART_WINDOW_MS, SP1_HCFG_RESTART_I_PCT, SP1_HCFG_HV
+};
+extern volatile uint32_t sp1_hunt_cfg[SP1_HUNT_CFG_N];
+uint8_t mc_hunt_cfg_set(uint8_t index, uint32_t value);
+void mc_hunt_cfg_defaults(void);
+extern volatile uint8_t  mc_hunt_dump_req;
+extern volatile uint8_t  mc_cfg_save_out;
+extern volatile uint32_t mc_cfg_save_crc;
 extern volatile uint16_t mc_model_kp_pm;      /* модельный режим: множители, промилле */
 extern volatile uint16_t mc_model_ki_pm;
 extern volatile uint16_t mc_model_kd_pm;
