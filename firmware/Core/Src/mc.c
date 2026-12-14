@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens36"
+#define MCU_FW "30c84c5-usens37"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -1534,6 +1534,11 @@ static void gains_update(int32_t rpm)
 #define SP1_HUNT_RESTARTS_MAX     3u
 #define SP1_HUNT_RESTART_WINDOW_MS 600000u
 #define SP1_HUNT_TARGET_CHANGE_RPM 50
+#define SP1_HUNT_MOTION_RPM        250
+#define SP1_HUNT_CONFIRM_MS        300u
+#define SP1_HUNT_DROP_RPM          80
+#define SP1_HUNT_DROP_ENC_RPM      30
+#define SP1_HUNT_DROP_CONFIRM_MS   500u
 
 enum {
   SP1_HUNT_IDLE = 0, SP1_HUNT_DETECT, SP1_HUNT_DECEL,
@@ -1563,6 +1568,8 @@ static uint8_t  sp1_hunt_latch_prev = 0u;
 static uint8_t  sp1_hunt_attempt = 0u;
 static uint8_t  sp1_hunt_phase = 0u;
 static uint32_t sp1_hunt_phase_ms = 0u;
+static uint32_t sp1_hunt_motion_ms = 0u;
+static uint32_t sp1_hunt_drop_ms = 0u;
 static uint8_t  sp1_hunt_kick_active = 0u;
 #define SP1_COAST_D_DEFAULT 600u
 #define SP1_COAST_D_MIN     300u
@@ -5468,7 +5475,7 @@ static void telemetry(void)
       "\"nc\":%u,\"nt\":%lu,\"nm\":%lu,"
       "\"tg\":%ld,\"rmp\":%ld,\"rs\":%u,\"rn\":%u,\"ht\":%u,"
       "\"uav\":%lu,\"iav\":%lu,\"wav\":%lu,\"west\":%ld,\"cut\":%u,\"dec\":%u,\"es\":%u,"
-      "\"hst\":%u,\"hn\":%u,\"hr\":%u,"
+      "\"hst\":%u,\"hn\":%u,\"hr\":%u,\"hat\":%u,\"hph\":%u,"
       "\"ksc\":%lu,\"sp\":%u,\"sps\":%u,\"st\":%u,"
       "\"soft\":%lu,\"ecnt\":%u,\"mfw\":\"%s\",\"stall\":%u,\"stblk\":%u,\"stms\":%lu,\"sthits\":%lu,"
       "\"srsn\":%u,\"srtm\":%lu,"
@@ -5525,6 +5532,7 @@ static void telemetry(void)
       (unsigned)((spd_src == 1u && rpm_over_latch) ? 1u : 0u),
       (unsigned)sp1_coast_d_rpm_s, (unsigned)sp1_est_source,
       (unsigned)sp1_hunt_state, (unsigned)sp1_hunt_events, (unsigned)sp1_hunt_restarts,
+      (unsigned)sp1_hunt_attempt, (unsigned)sp1_hunt_phase,
       (unsigned long)(est_scale * 1000.0f), (unsigned)spd_act, (unsigned)spd_src, (unsigned)cal_st,
       (unsigned long)soft_start, (unsigned)enc_ring_cnt, MCU_FW,
       (unsigned)sp1_stall_cond, (unsigned)sp1_stall_block,
@@ -5851,6 +5859,8 @@ static void sp1_hunt_step(uint32_t now_ms)
             sp1_hunt_phase = 0u;
             sp1_hunt_phase_ms = now_ms;
             sp1_hunt_kick_active = 0u;
+            sp1_hunt_motion_ms = 0u;
+            sp1_hunt_drop_ms = 0u;
             sp1_hunt_state = SP1_HUNT_RESTART;
           }
         }
@@ -5867,15 +5877,43 @@ static void sp1_hunt_step(uint32_t now_ms)
     {
       uint32_t elapsed = (uint32_t)(now_ms - sp1_hunt_restart_ms);
 
-      /* Мотор пошёл — попытки больше не тратим: ждём выхода на задание. */
       int32_t vm = mc_rpm_meas;
       if (vm < 0) vm = -vm;
-      if (vm >= 200 && sp1_hunt_phase != 3u)
+      int32_t enc = mc_rpm_enc;
+      if (enc < 0) enc = -enc;
+
+      /* Движение подтверждаем выдержкой: одиночный выброс не в счёт. */
+      if (vm >= SP1_HUNT_MOTION_RPM)
       {
-        sp1_hunt_phase = 3u;
-        sp1_hunt_kick_active = 0u;
-        sp_kick_reset = 1u;
+        if (sp1_hunt_motion_ms == 0u) sp1_hunt_motion_ms = now_ms;
+        if (sp1_hunt_phase != 3u &&
+            (uint32_t)(now_ms - sp1_hunt_motion_ms) >= SP1_HUNT_CONFIRM_MS &&
+            (enc >= SP1_HUNT_MOTION_RPM || sp1_hunt_phase != 3u))
+        {
+          sp1_hunt_phase = 3u;
+          sp1_hunt_kick_active = 0u;
+          sp_kick_reset = 1u;
+        }
       }
+      else sp1_hunt_motion_ms = 0u;
+
+      /* Мотор встал после схвата — возвращаем подхват, попытки не тратим. */
+      if (sp1_hunt_phase == 3u &&
+          vm < SP1_HUNT_DROP_RPM && enc < SP1_HUNT_DROP_ENC_RPM)
+      {
+        if (sp1_hunt_drop_ms == 0u) sp1_hunt_drop_ms = now_ms;
+        if ((uint32_t)(now_ms - sp1_hunt_drop_ms) >= SP1_HUNT_DROP_CONFIRM_MS)
+        {
+          sp1_hunt_attempt = 0u;
+          sp1_hunt_phase = 1u;
+          sp1_hunt_phase_ms = now_ms;
+          sp1_hunt_kick_active = 1u;
+          sp_kick_reset = 1u;
+          sp1_hunt_drop_ms = 0u;
+          sp1_hunt_motion_ms = 0u;
+        }
+      }
+      else sp1_hunt_drop_ms = 0u;
 
       /* Профиль попыток: пауза — подхват — пауза … до attempts. */
       if (elapsed < HCFG(SP1_HCFG_FIRST_DELAY_MS))
@@ -5916,7 +5954,12 @@ static void sp1_hunt_step(uint32_t now_ms)
 
       int32_t e = mc_rpm_meas - mc_rpm_set;
       if (e < 0) e = -e;
-      if (soft_start >= (uint32_t)PWM_MAX && dreq <= 50 && e < 100)
+      int32_t dramp = sp1_hunt_resume_rpm - rpm_ramp;
+      if (dramp < 0) dramp = -dramp;
+      int32_t dtarget = req - sp1_hunt_resume_rpm;
+      if (dtarget < 0) dtarget = -dtarget;
+      if (soft_start >= (uint32_t)PWM_MAX && dtarget <= 50 &&
+          dramp <= 50 && e < 100)
       {
         if (sp1_hunt_hold_ms == 0u) sp1_hunt_hold_ms = now_ms;
         if ((uint32_t)(now_ms - sp1_hunt_hold_ms) >= HCFG(SP1_HCFG_POST_START_MS))
@@ -5960,6 +6003,8 @@ void mc_hunt_reset(void)
   sp1_hunt_phase = 0u;
   sp1_hunt_phase_ms = 0u;
   sp1_hunt_kick_active = 0u;
+  sp1_hunt_motion_ms = 0u;
+  sp1_hunt_drop_ms = 0u;
 }
 
 void mc_task(void)
