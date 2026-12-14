@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens30"
+#define MCU_FW "30c84c5-usens31"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -3574,9 +3574,15 @@ static void speed_and_limits(uint32_t dt_us)
      Сбрасываем устаревшую оценку и фильтр, взводим подхват: контур
      увидит ошибку и снова подаст ток. Если вал заклинен — ток потечёт,
      сработают I²t/OC. SP0/SP2 не затрагиваются. */
-  if (spd_src != 1u)
+  uint8_t hunt_busy = (sp1_hunt_state == SP1_HUNT_DETECT ||
+                       sp1_hunt_state == SP1_HUNT_DECEL ||
+                       sp1_hunt_state == SP1_HUNT_WAIT_STOP ||
+                       sp1_hunt_state == SP1_HUNT_RESTART ||
+                       sp1_hunt_state == SP1_HUNT_LOCKOUT);
+
+  if (spd_src != 1u || hunt_busy)
   {
-    /* Бит 0 — детектор выключен: не SP1. */
+    /* Бит 0 — детектор выключен: не SP1 или идёт цикл автомата. */
     sp1_stall_block = (1u << 0);
     sp1_stall_cond  = 0u;
     sp1_stall_ms    = 0u;
