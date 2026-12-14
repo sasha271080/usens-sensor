@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.81     2026-12-14      «Модель»: обработчики ползунков на основной странице, мелкий шаг
+   ВЕРСИЯ ПАНЕЛИ 2.82     2026-12-14      «Модель»: чтение CG (CF — сброс), точная сверка, подтверждение EI<300
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -157,7 +157,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.81-sens"
+#define FW_VERSION      "2.82-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -1173,6 +1173,7 @@ async function poll(){
     st=j; render(j);
     if(window.modFreeze) window.modFreeze(j.on);
     if($('modInd')) $('modInd').textContent='west '+modFmt(j.west,0)+' · wsv '+modFmt(j.wsv,0)+' · uf '+modFmt(j.uf,1)+' · ifs '+modFmt(j.ifs,0)+' · nrw '+modFmt(j.nrw,0)+' · sint '+modFmt(j.sint,0);
+    if(!cfgAsked){ cfgAsked=true; modAsk(); }
     if($('calSt')&&j.cal!==undefined){ $('calSt').textContent='калибровка: '+j.cal+' · точка '+(j.calpt!==undefined?j.calpt:'—')+' · цель '+(j.cali!==undefined?j.cali:'—')+' мА'+(j.calpass?' · PASS':'')+' · ток '+(j.cur!==undefined?(j.cur/icnt()).toFixed(2):'—')+' А'+(j.calwhy?' · why '+j.calwhy:'')+(j.sok?' · AS сохранено':''); }
     if(csvOn && csvRows.length<20000){
       var ic0=icnt();
@@ -1769,45 +1770,67 @@ $('pollRate').addEventListener('change',function(){
 setInterval(info,5000);
 function modFmt(v,d){return (v===undefined||v===null||isNaN(v))?'—':Number(v).toFixed(d)}
 /* --- Блок «Модель» ---------------------------------------------------- */
+var cfgAsked=false, modDirty=false;
 function modLbl(id,out){ var r=$(id),o=$(out); if(!r||!o) return;
   var f=function(){ o.textContent=r.value; if(id==='eiR'){ o.style.color=(Number(r.value)<300)?'#ff6b6b':''; } };
-  r.oninput=f; f(); }
+  r.oninput=f; r.addEventListener('input',function(){ modDirty=true; }); f(); }
 modLbl('euR','euV'); modLbl('eiR','eiV'); modLbl('ukR','ukV'); modLbl('uhR','uhV'); modLbl('clR','clV');
+function modAsk(){ window.cfg=null; window.cfgT=0; window.cfgAsk=Date.now(); return cmd('CG'); }
 window.modFreeze=function(on){
   ['ukR','uhR','clR','mtS','uoS','modBase','modBal','modFast','modReset'].forEach(function(id){
     var e=$(id); if(e) e.disabled=!!on; });
-  var m=$('modMsg'); if(m && on) m.textContent='мотор вращается: доступны только EU/EI/ED';
+  var m=$('modMsg');
+  if(m){ if(on) m.textContent='мотор вращается: доступны только EU/EI/ED';
+         else if(/мотор вращается/.test(m.textContent)) m.textContent='—'; }
 };
 window.onCfg=function(c){
+  window.cfg=c; window.cfgT=Date.now(); window.clRaw=c.cl;
+  if(modDirty) return;
   $('euR').value=c.eu; $('eiR').value=c.ei; $('ukR').value=c.uk; $('uhR').value=c.uh;
   $('clR').value=(c.cl/834).toFixed(2);
   $('edS').value=c.ed; $('mtS').value=c.mt; $('uoS').value=c.uo;
   ['euR','eiR','ukR','uhR','clR'].forEach(function(id){ var e=$(id); if(e) e.dispatchEvent(new Event('input')); });
-  window.cfg=c;
+  modDirty=false;
 };
+function modClCnt(){
+  var v=+$('clR').value, raw=window.clRaw;
+  if(raw!==undefined && Math.abs(v-raw/834)<0.005) return raw;
+  return Math.round(v*834);
+}
 async function modApply(){
   var eu=+$('euR').value, ei=+$('eiR').value;
   var uk=+$('ukR').value, uh=+$('uhR').value;
-  var cl=Math.round((+$('clR').value)*834);
+  var cl=modClCnt();
   var ed=$('edS').value, mt=$('mtS').value, uo=$('uoS').value;
   var on=!!(st&&st.on);
+  if(ei<300 && !confirm('EI='+ei+' мс ниже 300: на холостых была болтанка 2800–3330 об/мин. Применить?')) return;
   var list=['EU'+eu,'EI'+ei,'ED'+ed];
   if(!on) list=list.concat(['UK'+uk,'UH'+uh,'CL'+cl,'MT'+mt,'UO'+uo]);
-  window.cfg=null;
+  window.cfg=null; window.cfgT=0;
   $('modMsg').textContent='отправляю: '+list.join(' ');
-  for(var i=0;i<list.length;i++){ await cmd(list[i]); await new Promise(function(r){setTimeout(r,80)}); }
-  await cmd('CF');
+  var sent=[], failed=null;
+  for(var i=0;i<list.length;i++){
+    var okq=await cmd(list[i]);
+    if(!okq){ failed=list[i]; break; }
+    sent.push(list[i]);
+    await new Promise(function(r){setTimeout(r,60)});
+  }
+  if(failed){ $('modMsg').textContent='частично: '+sent.join(' ')+' · не принято '+failed; return; }
+  modDirty=false;
+  var okc=await modAsk();
+  $('modMsg').textContent=okc?'отправлено — читаю подтверждение…':'нет связи: CG не ушёл';
   setTimeout(modVerify,800);
 }
 function modVerify(){
   var c=window.cfg;
-  if(!c){ $('modMsg').textContent='нет кадра cfg — не подтверждено'; return; }
+  if(!c || !window.cfgAsk || (window.cfgT||0)<=window.cfgAsk){
+    $('modMsg').textContent='нет свежего кадра cfg — не подтверждено'; return; }
   var bad=[];
   if(c.eu!==+$('euR').value) bad.push('EU');
   if(c.ei!==+$('eiR').value) bad.push('EI');
-  if(Math.abs(c.uk-+$('ukR').value)>20) bad.push('UK');
-  if(Math.abs(c.uh-+$('uhR').value)>25) bad.push('UH');
-  if(Math.abs(c.cl-Math.round((+$('clR').value)*834))>42) bad.push('CL');
+  if(c.uk!==+$('ukR').value) bad.push('UK');
+  if(c.uh!==+$('uhR').value) bad.push('UH');
+  if(c.cl!==modClCnt()) bad.push('CL');
   if(String(c.ed)!==$('edS').value) bad.push('ED');
   if(String(c.mt)!==$('mtS').value) bad.push('MT');
   if(String(c.uo)!==$('uoS').value) bad.push('UO');
@@ -1815,14 +1838,14 @@ function modVerify(){
 }
 function modProf(eu,ei,ed){ $('euR').value=eu; $('eiR').value=ei; $('edS').value=ed;
   $('euR').dispatchEvent(new Event('input')); $('eiR').dispatchEvent(new Event('input'));
+  modDirty=true;
   $('modMsg').textContent='профиль применён к ползункам — нажмите «Применить»'; }
 $('modGo').onclick=modApply;
 $('modBase').onclick=function(){ modProf(355,355,'1'); };
 $('modBal').onclick=function(){ modProf(300,300,'0'); };
 $('modFast').onclick=function(){ if(confirm('250/250/ED1 ускоряет реакцию и может вызвать болтанку. Заполнить ползунки?')) modProf(250,250,'1'); };
 $('modReset').onclick=function(){ modProf(355,355,'1'); $('ukR').value=1480; $('uhR').value=600; $('clR').value=2.40; $('mtS').value='0'; $('uoS').value='1';
-  ['euR','eiR','ukR','uhR','clR'].forEach(function(id){ var e=$(id); if(e) e.dispatchEvent(new Event('input')); }); };
-cmd('CF');
+  ['euR','eiR','ukR','uhR','clR'].forEach(function(id){ var e=$(id); if(e) e.dispatchEvent(new Event('input')); }); modDirty=true; };
 
 poll(); info(); drawAll();
 window.addEventListener('resize',drawAll);

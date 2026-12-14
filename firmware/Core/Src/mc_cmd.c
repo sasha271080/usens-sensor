@@ -116,8 +116,8 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
      НОВОЕ: раньше эти состояния снимались только сбросом питания. */
   if (match(buf, len, "RS", 2)) { if (!mc_cal_busy()) mc_trip_reset(); return; }
 
-  /* CF — полный сброс настроек к заводским: стереть Flash-конфиг.
-     Выполняется в главном цикле (стирание страницы долгое). */
+  /* CF — ОПАСНО: сброс к заводским, стирание Flash-конфига и перезагрузка
+     (main.c). Чтение параметров — командой CG, не CF. */
   if (match(buf, len, "CF", 2)) { if (!mc_cal_busy()) mc_cfg_reset_req = 1; return; }
 
   /* --- Автонастройка модели: флаги, работа — в главном цикле ---
@@ -194,8 +194,9 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   if (match(buf, len, "MT", 2) && len >= 3) { if (mc_cal_busy() || mc_inverter_on) return; mc_model_tab_sel = (buf[2] == '1') ? 1u : 0u; return; }
   /* FT — выдать быстрый след срыва (32 отсчёта по ~2.2 мс), кадр ft. */
   if (match(buf, len, "FT", 2)) { mc_fast_dump_req = 1u; return; }
-  /* CF — выдать текущие EU/EI/UK/UH/CL/ED/MT/UO кадром cfg. */
-  if (match(buf, len, "CF", 2)) { mc_cfg_dump_req = 1u; return; }
+  /* CG — выдать текущие EU/EI/UK/UH/CL/ED/MT/UO кадром cfg.
+     Отдельный код: CF занят сбросом настроек (см. выше). */
+  if (match(buf, len, "CG", 2)) { mc_cfg_dump_req = 1u; return; }
   /* ED0/ED1 — забывание оценки на выбеге: 0 — tau 2 с, 1 — 0.7 с. */
   if (match(buf, len, "ED", 2) && len >= 3) { mc_coast_fast = (buf[2] == (char)0x30) ? 0u : 1u; return; }
   /* ADxxx — задержка авторазблокировки после старта, мс (0 = только UL1) */
