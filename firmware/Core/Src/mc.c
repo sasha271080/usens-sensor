@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens35"
+#define MCU_FW "30c84c5-usens36"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -5866,6 +5866,16 @@ static void sp1_hunt_step(uint32_t now_ms)
     case SP1_HUNT_RESTART:
     {
       uint32_t elapsed = (uint32_t)(now_ms - sp1_hunt_restart_ms);
+
+      /* Мотор пошёл — попытки больше не тратим: ждём выхода на задание. */
+      int32_t vm = mc_rpm_meas;
+      if (vm < 0) vm = -vm;
+      if (vm >= 200 && sp1_hunt_phase != 3u)
+      {
+        sp1_hunt_phase = 3u;
+        sp1_hunt_kick_active = 0u;
+        sp_kick_reset = 1u;
+      }
 
       /* Профиль попыток: пауза — подхват — пауза … до attempts. */
       if (elapsed < HCFG(SP1_HCFG_FIRST_DELAY_MS))
