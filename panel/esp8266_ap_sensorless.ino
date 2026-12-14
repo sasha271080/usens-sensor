@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.79     2026-12-14      блок «Модель»: ползунки EU/EI/UK/UH/CL, ED/MT/UO, профили и легенда
+   ВЕРСИЯ ПАНЕЛИ 2.80     2026-12-14      «Модель»: сверка через кадр cfg, блокировка на ходу, CL в амперах
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -157,7 +157,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.79-sens"
+#define FW_VERSION      "2.80-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -816,8 +816,8 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
           <input type="range" id="ukR" min="1300" max="1700" step="20" value="1480"></label>
         <label class="f">UH, дВ <b id="uhV">600</b>
           <input type="range" id="uhR" min="400" max="800" step="25" value="600"></label>
-        <label class="f">CL, отсч. <b id="clV">2003</b>
-          <input type="range" id="clR" min="834" max="2500" step="50" value="2003"></label>
+        <label class="f" title="ограничение тока; менять только на остановленном моторе">CL, А <b id="clV">2.40</b>
+          <input type="range" id="clR" min="1" max="3" step="0.05" value="2.4"></label>
         <label class="f">ED
           <select id="edS" style="width:100%"><option value="0">ED0 — 2 с</option><option value="1" selected>ED1 — 0.7 с</option></select></label>
         <label class="f">MT
@@ -826,23 +826,25 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
           <select id="uoS" style="width:100%"><option value="0">UO0 — датчик</option><option value="1" selected>UO1 — формула</option></select></label>
       </div>
       <p id="modMsg">—</p>
+      <p id="modInd" class="hint">—</p>
       <div class="btns" style="margin-top:8px">
         <button class="pri" id="modGo">Применить</button>
         <button id="modBase">Профиль: базовый</button>
         <button id="modBal">Баланс 300</button>
         <button id="modFast">Быстрый 250</button>
+        <button id="modReset">Сбросить UI</button>
       </div>
       <ul class="legend">
         <li><b>EU</b> — фильтр напряжения в оценщике, мс. Больше — глаже, но модель опаздывает.</li>
         <li><b>EI</b> — фильтр тока, мс. Меньше — быстрее реакция; ниже 300 на холостых начинается болтанка (красное значение).</li>
         <li><b>UK</b> — масштаб шкалы модели, 1480 — рабочая точка; больше — модель считает выше.</li>
         <li><b>UH</b> — потолок по измеренному напряжению, дВ (600 = 60 В).</li>
-        <li><b>CL</b> — ограничение тока, отсчёты АЦП (2003 ≈ 2.4 А). Менять только на остановленном моторе.</li>
+        <li><b>CL</b> — ограничение тока, амперы (2.40 А ≈ 2003 отсчёта). Менять только на остановленном моторе.</li>
         <li><b>ED</b> — забывание оценки на выбеге: ED0 — 2 с, ED1 — 0.7 с.</li>
         <li><b>MT</b> — таблица kФ: MT0 заводская, MT1 калиброванная.</li>
         <li><b>UO</b> — источник напряжения: UO0 датчик, UO1 формула.</li>
         <li><b>EU/EI/ED</b> живут в RAM: после перезагрузки вернутся 355/355/ED1. UK/UH сохраняются командой «Сохранить в Flash».</li>
-        <li><b>Применить</b> отправляет команды по одной. На вращающемся моторе меняются только EU/EI/ED; UK/UH/CL/MT/UO — на остановленном.</li>
+        <li><b>Применить</b> отправляет команды по одной и сверяет с прошивкой кадром cfg. На вращающемся моторе меняются только EU/EI/ED; UK/UH/CL/MT/UO — на остановленном (ползунки заблокированы).</li>
       </ul>
     </div>
 
@@ -1152,6 +1154,7 @@ async function poll(){
     var h=r.headers.get('X-Stm')||'none';
     var age=parseInt(r.headers.get('X-Frame-Age')||'0',10)||0;
     var j=JSON.parse(await r.text());
+    if(j && j.cfg){ window.cfg=j.cfg; if(window.onCfg) window.onCfg(j.cfg); return; }
     if(j && (j.fta || j.ftb)){
       if(j.fs!==undefined && j.fs!==window.fastSeq){ window.fastSeq=j.fs; window.fastRows=[]; window.fastGotA=false; window.fastGotB=false; }
       if(!window.fastRows) window.fastRows=[];
@@ -2195,29 +2198,63 @@ $('mdel').onclick=function(){ var n=$('msel').value; if(!n)return; if(!confirm('
 mselFill();
 $('log').onclick=function(){ logOn=!logOn; this.textContent=logOn?'СТОП ЗАПИСИ':'ЗАПИСЬ CSV'; $('msg').textContent=logOn?'запись начата':'запись остановлена'; };
 $('dl').onclick=function(){ var head='t,rpm,cur_a,target_a,cal,pt,pass,why,sok,trip,umv_mv,uraw,uok2,uval\n'; var blob=new Blob([head+rows.join('\n')+'\n'],{type:'text/csv;charset=utf-8'}); var a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='cal-'+new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')+'.csv'; a.click(); };
-async function tick(){ try{ var r=await fetch('/api/data',{cache:'no-store'}); var j=await r.json(); if(j && j.rpm!==undefined){ st=j; var I=(j.cur||0)/IC, T=(j.cali||0)/1000; $('cur').textContent=fmt(I,2); $('tgt').textContent=fmt(T,2); $('tgtma').textContent=(j.cali!==undefined?j.cali:'—'); $('set').textContent=fmt(j.rpm_set,0); $('rpm').textContent=fmt(j.rpm,0); $('st').textContent=ST[j.cal]||j.cal; $('pt').textContent=(j.calpt!==undefined?j.calpt:'—'); $('why').textContent=j.calwhy?('why: '+(WHY[j.calwhy]||j.calwhy)):''; $('pass').textContent=j.calpass?'PASS':''; $('sok').textContent=j.sok?'FLASH OK':''; $('trip').textContent=j.trip||0; $('umv').textContent=(j.umv===undefined?'—':(j.umv/1000).toFixed(2)); $('uraw').textContent=(j.uraw===undefined?'—':j.uraw); $('uok2').textContent=(j.uok2===undefined?'—':(j.uok2?'ОК':'НЕТ')); $('uval').textContent=(j.uval===undefined?'—':(j.uval?'ДА':'НЕТ')); $('th').textContent=(j.th===undefined?'—':(j.th/10).toFixed(1)); $('thp').textContent=(j.thp===undefined?'—':(j.thp/10).toFixed(0)); if(logOn && rows.length<20000){ rows.push([(Date.now()/1000).toFixed(2), j.rpm, I.toFixed(3), T.toFixed(3), j.cal, j.calpt, j.calpass, j.calwhy, j.sok, j.trip, j.umv, j.uraw, j.uok2, j.uval].join(',')); } } }catch(e){} setTimeout(tick,200); }
-/* --- Блок «Модель»: ползунки и профили -------------------------------- */
+async function tick(){ try{ var r=await fetch('/api/data',{cache:'no-store'}); var j=await r.json(); if(j && j.rpm!==undefined){ st=j; if(window.modFreeze) window.modFreeze(j.on); if($('modInd')) $('modInd').textContent='west '+fmt(j.west,0)+' · wsv '+fmt(j.wsv,0)+' · uf '+fmt(j.uf,1)+' · ifs '+fmt(j.ifs,0)+' · nrw '+fmt(j.nrw,0)+' · sint '+fmt(j.sint,0); var I=(j.cur||0)/IC, T=(j.cali||0)/1000; $('cur').textContent=fmt(I,2); $('tgt').textContent=fmt(T,2); $('tgtma').textContent=(j.cali!==undefined?j.cali:'—'); $('set').textContent=fmt(j.rpm_set,0); $('rpm').textContent=fmt(j.rpm,0); $('st').textContent=ST[j.cal]||j.cal; $('pt').textContent=(j.calpt!==undefined?j.calpt:'—'); $('why').textContent=j.calwhy?('why: '+(WHY[j.calwhy]||j.calwhy)):''; $('pass').textContent=j.calpass?'PASS':''; $('sok').textContent=j.sok?'FLASH OK':''; $('trip').textContent=j.trip||0; $('umv').textContent=(j.umv===undefined?'—':(j.umv/1000).toFixed(2)); $('uraw').textContent=(j.uraw===undefined?'—':j.uraw); $('uok2').textContent=(j.uok2===undefined?'—':(j.uok2?'ОК':'НЕТ')); $('uval').textContent=(j.uval===undefined?'—':(j.uval?'ДА':'НЕТ')); $('th').textContent=(j.th===undefined?'—':(j.th/10).toFixed(1)); $('thp').textContent=(j.thp===undefined?'—':(j.thp/10).toFixed(0)); if(logOn && rows.length<20000){ rows.push([(Date.now()/1000).toFixed(2), j.rpm, I.toFixed(3), T.toFixed(3), j.cal, j.calpt, j.calpass, j.calwhy, j.sok, j.trip, j.umv, j.uraw, j.uok2, j.uval].join(',')); } } }catch(e){} setTimeout(tick,200); }
+/* --- Блок «Модель» ---------------------------------------------------- */
 function modLbl(id,out){ var r=$(id),o=$(out); if(!r||!o) return;
   var f=function(){ o.textContent=r.value; if(id==='eiR'){ o.style.color=(Number(r.value)<300)?'#ff6b6b':''; } };
   r.oninput=f; f(); }
 modLbl('euR','euV'); modLbl('eiR','eiV'); modLbl('ukR','ukV'); modLbl('uhR','uhV'); modLbl('clR','clV');
+window.modFreeze=function(on){
+  ['ukR','uhR','clR','mtS','uoS','modBase','modBal','modFast','modReset'].forEach(function(id){
+    var e=$(id); if(e) e.disabled=!!on; });
+  var m=$('modMsg'); if(m && on) m.textContent='мотор вращается: доступны только EU/EI/ED';
+};
+window.onCfg=function(c){
+  $('euR').value=c.eu; $('eiR').value=c.ei; $('ukR').value=c.uk; $('uhR').value=c.uh;
+  $('clR').value=(c.cl/834).toFixed(2);
+  $('edS').value=c.ed; $('mtS').value=c.mt; $('uoS').value=c.uo;
+  ['euR','eiR','ukR','uhR','clR'].forEach(function(id){ var e=$(id); if(e) e.dispatchEvent(new Event('input')); });
+  window.cfg=c;
+};
 async function modApply(){
-  var eu=Number($('euR').value), ei=Number($('eiR').value);
-  var uk=Number($('ukR').value), uh=Number($('uhR').value), cl=Number($('clR').value);
+  var eu=+$('euR').value, ei=+$('eiR').value;
+  var uk=+$('ukR').value, uh=+$('uhR').value;
+  var cl=Math.round((+$('clR').value)*834);
   var ed=$('edS').value, mt=$('mtS').value, uo=$('uoS').value;
-  var on = !!(st && st.on);
-  var list = ['EU'+eu,'EI'+ei,'ED'+ed];
-  if(!on) list = list.concat(['UK'+uk,'UH'+uh,'CL'+cl,'MT'+mt,'UO'+uo]);
-  $('modMsg').textContent = on ? 'мотор вращается: EU/EI/ED применены, UK/UH/CL/MT/UO — на остановленном' : 'применяю…';
+  var on=!!(st&&st.on);
+  var list=['EU'+eu,'EI'+ei,'ED'+ed];
+  if(!on) list=list.concat(['UK'+uk,'UH'+uh,'CL'+cl,'MT'+mt,'UO'+uo]);
+  window.cfg=null;
+  $('modMsg').textContent='отправляю: '+list.join(' ');
   for(var i=0;i<list.length;i++){ await cmd(list[i]); await new Promise(function(r){setTimeout(r,80)}); }
-  $('modMsg').textContent = 'отправлено: '+list.join(' ');
+  await cmd('CF');
+  setTimeout(modVerify,800);
 }
-$('modGo').onclick=modApply;
+function modVerify(){
+  var c=window.cfg;
+  if(!c){ $('modMsg').textContent='нет кадра cfg — не подтверждено'; return; }
+  var bad=[];
+  if(c.eu!==+$('euR').value) bad.push('EU');
+  if(c.ei!==+$('eiR').value) bad.push('EI');
+  if(Math.abs(c.uk-+$('ukR').value)>20) bad.push('UK');
+  if(Math.abs(c.uh-+$('uhR').value)>25) bad.push('UH');
+  if(Math.abs(c.cl-Math.round((+$('clR').value)*834))>42) bad.push('CL');
+  if(String(c.ed)!==$('edS').value) bad.push('ED');
+  if(String(c.mt)!==$('mtS').value) bad.push('MT');
+  if(String(c.uo)!==$('uoS').value) bad.push('UO');
+  $('modMsg').textContent = bad.length ? ('не подтверждено: '+bad.join(', ')+' — повторите') : 'подтверждено прошивкой';
+}
 function modProf(eu,ei,ed){ $('euR').value=eu; $('eiR').value=ei; $('edS').value=ed;
-  $('euR').dispatchEvent(new Event('input')); $('eiR').dispatchEvent(new Event('input')); modApply(); }
-$('modBase').onclick=function(){ modProf(355,355,'0'); };
+  $('euR').dispatchEvent(new Event('input')); $('eiR').dispatchEvent(new Event('input'));
+  $('modMsg').textContent='профиль применён к ползункам — нажмите «Применить»'; }
+$('modGo').onclick=modApply;
+$('modBase').onclick=function(){ modProf(355,355,'1'); };
 $('modBal').onclick=function(){ modProf(300,300,'0'); };
-$('modFast').onclick=function(){ modProf(250,250,'1'); };
+$('modFast').onclick=function(){ if(confirm('250/250/ED1 ускоряет реакцию и может вызвать болтанку. Заполнить ползунки?')) modProf(250,250,'1'); };
+$('modReset').onclick=function(){ modProf(355,355,'1'); $('ukR').value=1480; $('uhR').value=600; $('clR').value=2.40; $('mtS').value='0'; $('uoS').value='1';
+  ['euR','eiR','ukR','uhR','clR'].forEach(function(id){ var e=$(id); if(e) e.dispatchEvent(new Event('input')); }); };
+cmd('CF');
+
 tick();
 </script>
 </body></html>)HTML";

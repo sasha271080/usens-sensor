@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens22"
+#define MCU_FW "30c84c5-usens23"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -487,6 +487,7 @@ static uint8_t    fast_div   = 0u;
 static int32_t    fast_prev_i = 0;
 static int32_t    fast_prev_duty = 0;
 volatile uint8_t  mc_fast_dump_req = 0u;  /* команда FT */
+volatile uint8_t  mc_cfg_dump_req  = 0u;  /* команда CF: выдать текущие параметры модели */
 volatile uint8_t  mc_coast_fast = 1u;     /* ED: 1 — быстрое забывание оценки на выбеге (0.7 с), 0 — 2 с */
 static uint8_t    u_valid     = 0u;   /* датчик в доверии (диагностика и защиты) */
 static uint8_t    u_use_model = 0u;   /* модель берет U с датчика (UO0 + доверие + UK) */
@@ -5067,6 +5068,29 @@ static void telemetry(void)
 
     if (mc_zone_dump_req) { zones_dump(); return; }
     if (mc_trip_log_req)  { trip_log_dump(); return; }
+
+    /* Кадр текущих параметров модели (по запросу CF): панель сверяет
+       ползунки с прошивкой, а не доверяет своему состоянию. */
+    if (mc_cfg_dump_req)
+    {
+      mc_cfg_dump_req = 0u;
+      uint8_t ccur = jsel;
+      int clen = snprintf(sbuf[ccur], sizeof(sbuf[ccur]),
+        "{\"cfg\":{\"eu\":%u,\"ei\":%u,\"uk\":%lu,\"uh\":%ld,\"cl\":%lu,\"ed\":%u,\"mt\":%u,\"uo\":%u}}\r\n",
+        (unsigned)(est_tau_u_ms ? est_tau_u_ms : 355u),
+        (unsigned)(est_tau_i_ms ? est_tau_i_ms : 355u),
+        (unsigned long)u_scale_pm, (long)u_hi_dv,
+        (unsigned long)current_limit_set,
+        (unsigned)mc_coast_fast, (unsigned)mc_model_tab_sel,
+        (unsigned)mc_u_force_calc);
+      if (clen > 0 && clen < (int)sizeof(sbuf[ccur]))
+      {
+        if (CDC_Transmit_FS((uint8_t *)sbuf[ccur], (uint16_t)clen) == USBD_OK)
+          jsel ^= 1u;
+        mc_wifi_send(sbuf[ccur], (uint16_t)clen);
+      }
+      return;
+    }
 
     /* ИСПРАВЛЕН РАСЧЁТ НАПРЯЖЕНИЯ. Было: duty*UV*141/PWM_ARR/100 — но duty
        хранится в ПРОМИЛЛЕ, а делили на ARR=2400. При 90 % выходило ~121 В

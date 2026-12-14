@@ -215,6 +215,7 @@ extern volatile uint16_t est_tau_u_ms;   /* EU: постоянная време�
 extern volatile uint16_t est_tau_i_ms;   /* EI: постоянная времени фильтра I, мс (только RAM) */
 extern volatile float    mc_w_sensor;    /* вес датчика в слиянии, 0…1 (диагностика) */
 extern volatile uint8_t  mc_fast_dump_req; /* FT: выдать быстрый след срыва */
+extern volatile uint8_t  mc_cfg_dump_req;  /* CF: выдать текущие параметры модели */
 extern volatile uint8_t  mc_coast_fast;    /* ED: 1 — быстрое забывание оценки на выбеге (0.7 с), 0 — 2 с */
 extern volatile int32_t mc_temp_x10;  /* оценка температуры обмотки, 0.1 °C */
 extern volatile int32_t mc_r_mohm;    /* оценка сопротивления обмотки, мОм */

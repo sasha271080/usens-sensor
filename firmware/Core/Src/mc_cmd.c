@@ -191,9 +191,11 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   if (match(buf, len, "MQ", 2) && len >= 3) { if (mc_cal_busy()) return; mc_model_ff_off       = (buf[2] == '1'); return; }
   /* MT0/MT1 — таблица kФ: 0 — заводская (сравнение с рабочей прошивкой),
      1 — калиброванная из Flash. */
-  if (match(buf, len, "MT", 2) && len >= 3) { if (mc_cal_busy()) return; mc_model_tab_sel = (buf[2] == '1') ? 1u : 0u; return; }
+  if (match(buf, len, "MT", 2) && len >= 3) { if (mc_cal_busy() || mc_inverter_on) return; mc_model_tab_sel = (buf[2] == '1') ? 1u : 0u; return; }
   /* FT — выдать быстрый след срыва (32 отсчёта по ~2.2 мс), кадр ft. */
   if (match(buf, len, "FT", 2)) { mc_fast_dump_req = 1u; return; }
+  /* CF — выдать текущие EU/EI/UK/UH/CL/ED/MT/UO кадром cfg. */
+  if (match(buf, len, "CF", 2)) { mc_cfg_dump_req = 1u; return; }
   /* ED0/ED1 — забывание оценки на выбеге: 0 — tau 2 с, 1 — 0.7 с. */
   if (match(buf, len, "ED", 2) && len >= 3) { mc_coast_fast = (buf[2] == (char)0x30) ? 0u : 1u; return; }
   /* ADxxx — задержка авторазблокировки после старта, мс (0 = только UL1) */
@@ -338,7 +340,7 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   /* CLxxxx — предел тока в отсчётах АЦП (834 = 1.00 А, шунт 0.082 Ом).
      НОВОЕ: без этой команды шунт и лимит менялись только перепрошивкой. */
   if (match(buf, len, "CL", 2) && parse_u32(buf, len, 2, &v))
-  { if (mc_cal_busy()) return; if (v >= 50 && v <= 3000) current_limit_set = (uint32_t)v; return; }
+  { if (mc_cal_busy() || mc_inverter_on) return; if (v >= 50 && v <= 3000) current_limit_set = (uint32_t)v; return; }
 
   /* DLxx — предел скважности ШИМ в процентах, 0..90 (0 = не ограничено).
      Это потолок, выше которого контур не поднимет ШИМ ни при каких
@@ -396,7 +398,8 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
      UO1 — расчёт duty·bus и заводская kФ, датчик только диагностика;
      UO0 — датчик, если он проходит доверие. После сброса — UO1. */
   if (match(buf, len, "UO", 2) && len >= 3)
-  { if (buf[2] == '0' || buf[2] == '1')
+  { if (mc_inverter_on) return;
+    if (buf[2] == '0' || buf[2] == '1')
       mc_u_force_calc = (buf[2] == '1') ? 1u : 0u;
     return; }
 
@@ -404,13 +407,13 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
      модели (kФ и R откалиброваны против расчётного U). 1480 = 1.48;
      0 — модель принудительно на расчёте, даже если датчик в доверии. */
   if (match(buf, len, "UK", 2) && parse_u32(buf, len, 2, &v))
-  { if (mc_cal_busy()) return; if (v >= 0 && v <= 3000) u_scale_pm = (uint32_t)v; return; }
+  { if (mc_cal_busy() || mc_inverter_on) return; if (v >= 0 && v <= 3000) u_scale_pm = (uint32_t)v; return; }
 
   /* UH<дВ> — потолок по измеренному напряжению для защиты от разноса:
      скважность срезается, когда датчик видит U >= UH. 600 = 60.0 В,
      0 — потолок выключен. */
   if (match(buf, len, "UH", 2) && parse_u32(buf, len, 2, &v))
-  { if (mc_cal_busy()) return; if (v >= 0 && v <= 6000) u_hi_dv = v; return; }
+  { if (mc_cal_busy() || mc_inverter_on) return; if (v >= 0 && v <= 6000) u_hi_dv = v; return; }
 
   /* EU<мс>/EI<мс> — постоянные времени фильтров оценщика (напряжение и ток).
      Только RAM: в конфиг не пишутся, после сброса снова 355 мс. Диапазон
