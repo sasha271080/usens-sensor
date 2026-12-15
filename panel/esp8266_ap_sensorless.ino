@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.90     2026-12-14      CSV: hrl — остаток бюджета рестартов; restart_limit до 16
+   ВЕРСИЯ ПАНЕЛИ 2.91     2026-12-15      CSV: p_term_w — оценка мощности umv×Iср; мощность в панелях по Iср, подписи P расчётная / P оценка
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -157,7 +157,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.90-sens"
+#define FW_VERSION      "2.91-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -353,7 +353,8 @@ a{color:var(--acc);text-decoration:none}
   <div class="row"><span>порог с PA3</span><b id="tqA">—</b></div>
   <div class="bar" style="margin-top:2px"><i id="tqBar"></i></div>
   <div class="row"><span>напряжение двигателя</span><b id="mvV">—</b></div>
-  <div class="row"><span>мощность</span><b id="pW">—</b></div>
+  <div class="row"><span>P расчётная (mv × Iср)</span><b id="pW">—</b></div>
+  <div class="row"><span>P оценка (umv × Iср)</span><b id="pTermW">—</b></div>
 </div>
 
 <div class="card">
@@ -420,7 +421,8 @@ async function tick(){
       $('tqA').textContent=fmt(tqA,2)+' А'+(clA>0?(' / '+fmt(clA,2)):'');
       bar('tqBar', clA>0?tqA/clA*100:0);
       $('mvV').textContent=fmt(j.mv,0)+' В';
-      $('pW').textContent=fmt((j.mv||0)*rmsA,0)+' Вт';
+      $('pW').textContent=fmt((j.mv||0)*curA,0)+' Вт';
+      $('pTermW').textContent=(j.umv!==undefined)?fmt((j.umv/1000)*curA,1)+' Вт':'—';
       var thC=(j.th!==undefined?j.th/10:null);
       $('thC').textContent=thC===null?'—':fmt(thC,1);
       var thp=(j.thp!==undefined?j.thp/10:0);
@@ -595,7 +597,8 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
         <button data-cmd="UO0">U с датчика</button>
         <button data-cmd="UO1">U по формуле</button>
       </div>
-      <div class="row"><span>мощность (Uср × Iср)</span><b id="pwr">—</b></div>
+      <div class="row"><span>P расчётная (mv × Iср)</span><b id="pwr">—</b></div>
+      <div class="row"><span>P оценка (umv × Iср)</span><b id="pwrTerm">—</b></div>
     </div>
 
     <div class="card">
@@ -1222,7 +1225,8 @@ async function poll(){
 csvRows.push([(Date.now()/1000).toFixed(2), j.rpm, j.rpm_set,
 (j.renc!==undefined?j.renc:''), (j.eq!==undefined?j.eq:''),
 (j.cur/ic0).toFixed(3), (j.rms/ic0).toFixed(3),
-        (j.duty/10).toFixed(1), j.mv, (j.mv*j.cur/ic0).toFixed(1), j.trip,
+        (j.duty/10).toFixed(1), j.mv, (j.mv*j.cur/ic0).toFixed(1),
+        (j.umv!==undefined?((j.umv/1000)*(j.cur/ic0)).toFixed(1):''), j.trip,
         (j.iref/ic0).toFixed(3), (j.cl/ic0).toFixed(2),
         j.limit, j.bst, j.pot, j.on, j.ul, j.prot, j.tq, j.ol, j.auto,
         j.kpu, j.kiu, j.kdu,
@@ -1315,10 +1319,13 @@ function render(j){
   $('uDiag').textContent=(j.ud&&j.ud[1]!==undefined)?((j.ud[1]*0.135).toFixed(1)+' В · синф. '+(j.ud[3]*0.135).toFixed(1)+' В · скачков '+(j.ud[4]||0)+'/'+(j.ud[5]||0)):'—';
   setTxt('uSrc', j.uval?'датчик (UK)':'формула (duty·UV)',
          j.uval?'v-ok':'v-warn');
-  /* Мощность считаем по средним: P = Uср × Iср. RMS тока даёт нагрев обмотки,
-     а не мощность из шины. */
+  /* mv — расчёт по duty (не измерение); umv — сглаженное среднее с датчика.
+     Это оценки по средним, а не активная мощность P_act = mean(u·i). */
   var pwr=j.mv*amp;
   $('pwr').textContent=(pwr>=100?Math.round(pwr):pwr.toFixed(1))+' Вт';
+  var pTerm=(j.umv!==undefined)?(j.umv/1000)*amp:null;
+  $('pwrTerm').textContent=pTerm===null?'—':
+    ((pTerm>=100?Math.round(pTerm):pTerm.toFixed(1))+' Вт · оценка');
   if(j.th!==undefined){
     var tC=j.th/10;
     $('thC').textContent=tC.toFixed(1);
@@ -1691,7 +1698,7 @@ $('csvBtn').onclick=function(){
   }
   csvOn=false;
   $('csvBtn').textContent='Записать CSV'; $('csvBtn').classList.remove('on');
-  var head='t,rpm,rpm_set,renc,eq,cur_a,rms_a,duty_pct,mv,p_w,trip,'+
+  var head='t,rpm,rpm_set,renc,eq,cur_a,rms_a,duty_pct,mv,p_w,p_term_w,trip,'+
            'iref_a,cl_cur_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,mk,mi,md,bk,bki,bkd,mcf,umv,uraw,uok2,uval,usv,ucv,wsv,uf,ifs,nrw,ud_d,ud_s,ud_c,ud_cs,ud_j,ud_cj,th,rr,pl,thp,thf,tht,thi,eg,eok,esp,eduty,ovr,'+
            'fr,fd,sl,ss,ru,rd,uv,bt,cikp,ciki,cl_a,cn_a,tc,tb,tz,tr,tm_a,tf_a,ts,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,uav,iav_a,wav,west,cut,dec,es,hst,hn,hr,hrl,hat,hph,ksc,sp,st,sps,soft,ecnt,mfw,stall,stblk,stms,sthits,srsn,srtm,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,cal,cal_target_ma,calpt,calpass,calwhy,kl,cmd\n';
   var blob=new Blob([head+csvRows.join('')],{type:'text/csv;charset=utf-8'});
