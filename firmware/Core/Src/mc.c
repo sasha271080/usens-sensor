@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens47"
+#define MCU_FW "30c84c5-usens48"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -1666,8 +1666,8 @@ static uint8_t  lat_hold  = 0u;
    признаку не копит интеграл в сторону ещё большего момента (условное
    интегрирование с учётом насыщения моста). Ставится на быстром такте,
    сбрасывается вместе с i_ref_slew. */
-#define DUTY_SAT_MARGIN_PM   2    /* до потолка ШИМ, промилле */
-#define DUTY_SAT_I_LAG_CNT   40   /* ток отстаёт от iref ~0.05 А */
+#define DUTY_SAT_MARGIN_CNT  2    /* до потолка ШИМ, тики (mc_duty: 0..PWM_MAX=900) */
+#define DUTY_SAT_I_LAG_CNT   40   /* ток отстаёт от iref, отсчёты АЦП (I_CNT_PER_A=834 → ~0.05 А) */
 static volatile uint8_t duty_tract_sat = 0u;
 
 static int32_t speed_loop(int32_t sp, int32_t meas, int32_t i_max, uint32_t dt_us)
@@ -6123,6 +6123,7 @@ void mc_task(void)
       half_ready = 0;
       full_ready = 0;
       adc_overrun++;
+      duty_tract_sat = 0u;
       break;
     }
     adc_seq_seen = seq;
@@ -6266,6 +6267,7 @@ void mc_task(void)
         mc_duty = 0; pwm_apply(0);
         sp_integral_fx = 0; ci_integral_fx = 0;
         sp_kick_reset = 1u;   /* повторный пуск должен снова получить подхват */
+        duty_tract_sat = 0u;
         continue;      /* не return: мы внутри цикла по блокам АЦП */
       }
     }
@@ -6655,6 +6657,7 @@ void mc_task(void)
       mc_duty = 0;
       ci_integral_fx = 0;
       pwm_apply(0);
+      duty_tract_sat = 0u;
       continue;
     }
 #endif
@@ -6715,7 +6718,7 @@ void mc_task(void)
     /* --- 3. внутренний контур: ШИМ под заданный ток --- */
     mc_duty = current_loop(mc_i_ref, mc_i_meas, duty_max, dt_us);
     /* Насыщение тракта: ШИМ в потолке, а ток не догоняет уставку. */
-    duty_tract_sat = (mc_duty >= (duty_max - DUTY_SAT_MARGIN_PM) &&
+    duty_tract_sat = (mc_duty >= (duty_max - DUTY_SAT_MARGIN_CNT) &&
                       (mc_i_ref - mc_i_meas) > DUTY_SAT_I_LAG_CNT) ? 1u : 0u;
     pwm_apply(mc_duty);
   }
@@ -6727,6 +6730,7 @@ void mc_task(void)
     if (loop_alive_us && (mc_us() - loop_alive_us) > 100000u)
     {
       mc_duty = 0; pwm_apply(0);
+      duty_tract_sat = 0u;
     }
   }
 
