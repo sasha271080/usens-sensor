@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens45"
+#define MCU_FW "30c84c5-usens46"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -1649,6 +1649,17 @@ static uint8_t rpm_over_latch = 0u;
 static int32_t sp1_meas_prev = 0;
 static int32_t sp1_dmeas_rpm_s = 0;
 static uint8_t sp1_rate_valid = 0u;
+
+/* Снимок срабатывания защёлки перелёта (rpm_over_latch 0→1): значения входа
+   защиты в этот момент. Пишется в короткий кадр {"lt":[set,meas,dmeas,trip],
+   "lcn":N} несколько раз подряд — панель успевает забрать его в CSV. Это
+   только диагностика: порог и правило защёлки не меняются. */
+static int32_t  lat_set   = 0;
+static int32_t  lat_meas  = 0;
+static int32_t  lat_dmeas = 0;
+static int32_t  lat_trip  = 0;
+static uint16_t lat_count = 0u;
+static uint8_t  lat_hold  = 0u;
 
 static int32_t speed_loop(int32_t sp, int32_t meas, int32_t i_max, uint32_t dt_us)
 {
@@ -5390,6 +5401,29 @@ static void telemetry(void)
       /* тики 1 и 3 — ниже уходит обычный кадр, связь не рвётся */
     }
 
+    /* Снимок защёлки перелёта: короткий кадр lt, 6 повторов через тик
+       (как след срыва, но без паузы). На контур не влияет. */
+    if (lat_hold)
+    {
+      uint8_t send_lt = (uint8_t)(lat_hold & 1u);
+      lat_hold--;
+      if (send_lt)
+      {
+        uint8_t lcur = jsel;
+        int llen = snprintf(sbuf[lcur], sizeof(sbuf[lcur]),
+          "{\"lt\":[%ld,%ld,%ld,%ld],\"lcn\":%u}\r\n",
+          (long)lat_set, (long)lat_meas, (long)lat_dmeas, (long)lat_trip,
+          (unsigned)lat_count);
+        if (llen > 0 && llen < (int)sizeof(sbuf[lcur]))
+        {
+          if (CDC_Transmit_FS((uint8_t *)sbuf[lcur], (uint16_t)llen) == USBD_OK)
+            jsel ^= 1u;
+          mc_wifi_send(sbuf[lcur], (uint16_t)llen);
+        }
+        return;
+      }
+    }
+
     if (mc_zone_dump_req) { zones_dump(); return; }
     if (mc_trip_log_req)  { trip_log_dump(); return; }
 
@@ -6540,7 +6574,16 @@ void mc_task(void)
           rpm_over_latch = 0u;
         else if (!rpm_over_latch)
         {
-          if (trip_rpm > mc_rpm_set + RPM_OVER_OK) rpm_over_latch = 1u;
+          if (trip_rpm > mc_rpm_set + RPM_OVER_OK)
+          {
+            rpm_over_latch = 1u;
+            lat_set   = mc_rpm_set;
+            lat_meas  = mc_rpm_meas;
+            lat_dmeas = sp1_dmeas_rpm_s;
+            lat_trip  = trip_rpm;
+            if (lat_count < 0xFFFFu) lat_count++;
+            lat_hold  = 12u;   /* 6 кадров lt через тик, ~1.1 с */
+          }
         }
         else if (spd_src == 1u)
         {
