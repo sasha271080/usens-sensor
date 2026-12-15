@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens46"
+#define MCU_FW "30c84c5-usens47"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -1661,6 +1661,15 @@ static int32_t  lat_trip  = 0;
 static uint16_t lat_count = 0u;
 static uint8_t  lat_hold  = 0u;
 
+/* Насыщение исполнительного тракта (usens47): ШИМ упёрся в потолок
+   (DL/SP1/UH), а ток не догоняет уставку контура. Контур скорости по этому
+   признаку не копит интеграл в сторону ещё большего момента (условное
+   интегрирование с учётом насыщения моста). Ставится на быстром такте,
+   сбрасывается вместе с i_ref_slew. */
+#define DUTY_SAT_MARGIN_PM   2    /* до потолка ШИМ, промилле */
+#define DUTY_SAT_I_LAG_CNT   40   /* ток отстаёт от iref ~0.05 А */
+static volatile uint8_t duty_tract_sat = 0u;
+
 static int32_t speed_loop(int32_t sp, int32_t meas, int32_t i_max, uint32_t dt_us)
 {
   int32_t err = speed_err_dz(sp, meas);
@@ -1752,7 +1761,11 @@ static int32_t speed_loop(int32_t sp, int32_t meas, int32_t i_max, uint32_t dt_u
   int32_t out     = i_term + pd_term;
   int32_t out_sat = clamp(out, 0, i_max);
 
+  /* Условное интегрирование с учётом насыщения тракта: пока ШИМ в потолке
+     и ток не догоняет iref, а ошибка скорости требует ещё момента (err>0),
+     интеграл не накапливаем. Вниз (err<0) разряд идёт как раньше. */
   if (!(spd_src == 1u && rpm_over_latch && err > 0) &&
+      !(spd_src == 1u && duty_tract_sat && err > 0) &&
       ((out == out_sat) ||
       (out > out_sat && err < 0) ||
       (out < out_sat && err > 0) ||
@@ -2090,6 +2103,7 @@ static void control_reset(uint8_t src)
   mc_i_ref = 0;
   i_ref_slew = 0;      /* уставка тока тоже с нуля, иначе первый тик
                           после сброса даст скачок на старом значении */
+  duty_tract_sat = 0u;
   sp_want = 0;         /* и удерживаемая уставка внешнего контура — тоже */
   sp_want_pid = 0;
   sp_ff = 0;
@@ -2483,6 +2497,7 @@ void mc_trip_reset(void)
     sp_want_pid = 0;
     sp_ff       = 0;
     i_ff_slow   = 0;
+    duty_tract_sat = 0u;
   }
   trip_time_ms = HAL_GetTick();
   /* После аппаратной аварии (TIM1_BKIN) MOE сброшен железом —
@@ -6180,6 +6195,7 @@ void mc_task(void)
     sp_ff = 0;
     i_ff_slow = 0;      /* среднее тока — тоже, иначе после снятия защиты
                            добавка утащит уставку вниз от прежнего тока */
+    duty_tract_sat = 0u;
     /* Тяговая рампа — в ноль. Иначе авторестарт TRIP_OC в тяге возвращался бы
        со старым моментом (mc_i_ref = tq_ref_ramp на первом же блоке), тогда как
        RS через mc_trip_reset() обнуляет его. Поведение двух путей должно
@@ -6230,6 +6246,7 @@ void mc_task(void)
       sp_want_pid = 0;
       sp_ff = 0;
       i_ff_slow = 0;
+      duty_tract_sat = 0u;
       continue;          /* не return: мы внутри цикла по блокам АЦП */
     }
 
@@ -6697,6 +6714,9 @@ void mc_task(void)
 
     /* --- 3. внутренний контур: ШИМ под заданный ток --- */
     mc_duty = current_loop(mc_i_ref, mc_i_meas, duty_max, dt_us);
+    /* Насыщение тракта: ШИМ в потолке, а ток не догоняет уставку. */
+    duty_tract_sat = (mc_duty >= (duty_max - DUTY_SAT_MARGIN_PM) &&
+                      (mc_i_ref - mc_i_meas) > DUTY_SAT_I_LAG_CNT) ? 1u : 0u;
     pwm_apply(mc_duty);
   }
   }  /* конец while (half_ready || full_ready) */
