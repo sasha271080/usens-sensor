@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-usens48"
+#define MCU_FW "30c84c5-usens49"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -117,6 +117,7 @@ static volatile uint32_t enc_ring[ENC_PPR];   /* кольцо периодов *
 static volatile uint32_t enc_ring_sum = 0;    /* сумма периодов в кольце */
 static volatile uint8_t  enc_ring_cnt = 0;    /* сколько накоплено (до 60) */
 static volatile uint8_t  enc_ring_idx = 0;    /* индекс записи */
+static volatile uint8_t  enc_med_cnt = 0;     /* принято периодов после таймаута (до 3) */
 static volatile uint8_t  enc_anom_cnt = 0;    /* подряд аномальных периодов */
 static volatile uint32_t enc_last_us = 0;
 static volatile uint8_t  enc_first   = 1;
@@ -150,6 +151,7 @@ static void enc_push_period(uint32_t d, uint32_t now)
   if (d > ENC_TIMEOUT_US)
   {
     enc_glitch++;
+    enc_med_cnt = 0;                   /* после остановки медиана только по новым */
     enc_last_us = now;
     return;
   }
@@ -202,6 +204,7 @@ static void enc_push_period(uint32_t d, uint32_t now)
   enc_ring[enc_ring_idx] = d;
   enc_ring_sum += d - old;
   if (enc_ring_cnt < ENC_PPR) enc_ring_cnt++;
+  if (enc_med_cnt < 3u) enc_med_cnt++;
   enc_ring_idx = (enc_ring_idx + 1u) % ENC_PPR;
 }
 
@@ -292,7 +295,28 @@ static int32_t enc_read_rpm(void)
     __disable_irq();
     uint8_t  idx  = enc_ring_idx;
     uint32_t last = enc_ring[(idx + ENC_PPR - 1u) % ENC_PPR];
+    uint8_t  mcnt = enc_med_cnt;
+    uint32_t med3 = 0u;
+    if (mcnt >= 3u)
+    {
+      uint32_t a = last;
+      uint32_t b = enc_ring[(idx + ENC_PPR - 2u) % ENC_PPR];
+      uint32_t c = enc_ring[(idx + ENC_PPR - 3u) % ENC_PPR];
+      uint32_t t;
+      if (a > b) { t = a; a = b; b = t; }
+      if (b > c) { t = b; b = c; c = t; }
+      if (a > b) { t = a; a = b; b = t; }
+      med3 = b;
+    }
     __enable_irq();
+
+    /* На низах (период >= 3 мс, ниже ~333 об/мин) кольцевой антиглитч
+       отключён. Берём медиану трёх последних принятых периодов: одиночный
+       сдвоенный/укороченный период отбрасывается, реальное изменение
+       скорости подтверждается двумя периодами. Задержка ~один период
+       (4.3 мс на 232 об/мин); выше 333 об/мин путь не меняется. */
+    uint8_t use_med3 = (mcnt >= 3u && med3 >= 3000u) ? 1u : 0u;
+    if (use_med3) last = med3;
 
     uint32_t win = (enc_win_us > 0u) ? enc_win_us : 60000u;
     uint32_t n = (last > 0u) ? (win / last) : (uint32_t)ENC_PPR;
@@ -310,12 +334,20 @@ static int32_t enc_read_rpm(void)
        если прерывание обновит слот во время чтения, получим либо старое,
        либо новое значение, но в обоих случаях настоящий период. */
     uint32_t s = 0;
-    uint8_t  j = idx;
-    for (uint32_t i = 0; i < n; i++)
+    if (use_med3)
     {
-      if (j == 0u) j = ENC_PPR;      /* шаг назад по кольцу без деления */
-      j--;
-      s += enc_ring[j];
+      n = 1u;
+      s = med3;
+    }
+    else
+    {
+      uint8_t  j = idx;
+      for (uint32_t i = 0; i < n; i++)
+      {
+        if (j == 0u) j = ENC_PPR;      /* шаг назад по кольцу без деления */
+        j--;
+        s += enc_ring[j];
+      }
     }
 
     if (s > 0)
@@ -2449,6 +2481,13 @@ void mc_hw_trip(void)
   mc_duty    = 0;
   ci_integral_fx = 0;
   sp_integral_fx = 0;
+  mc_i_ref   = 0;
+  i_ref_slew = 0;
+  sp_want    = 0;
+  sp_want_pid = 0;
+  sp_ff      = 0;
+  i_ff_slow  = 0;
+  tq_ref_ramp = 0;
   soft_start  = 0;
   __HAL_TIM_SET_COMPARE(&htim1, TIM_CHANNEL_1, 0u);
 }
@@ -6192,6 +6231,7 @@ void mc_task(void)
        после снятия защиты. */
     sp_want = 0;
     i_ref_slew = 0;
+    mc_i_ref = 0;
     sp_want_pid = 0;
     sp_ff = 0;
     i_ff_slow = 0;      /* среднее тока — тоже, иначе после снятия защиты
