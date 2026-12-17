@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-enc2"
+#define MCU_FW "30c84c5-enc3"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -130,7 +130,7 @@ static volatile uint32_t enc_gl_anom    = 0;  /* антиглитч кольца
 static volatile uint32_t enc_last_d     = 0;  /* последний принятый период, мкс */
 static volatile uint8_t  enc_med_active = 0;  /* 1 = работает медиана 3     */
 static volatile uint8_t  enc_moved      = 0;  /* привод уже вращался с пуска */
-static volatile uint8_t  enc_reason     = 0;  /* 0 нет,1 обрыв,2 залипание,3 пуск не подтв. */
+static volatile uint8_t  enc_reason     = 0;  /* 0 нет,1 обрыв на ходу,3 пуск не подтв.(2 не выставляется) */
 
 /* --- Диагностика энкодера для телеметрии и панели -------------------- */
 uint32_t mc_get_enc_age_us(void) { return mc_us() - enc_last_us; }
@@ -1425,6 +1425,31 @@ static uint16_t rst_cnt = 0;
 #define MC_SL_START_ENABLE       0u
 #define MC_SL_FORCE_MODEL        0u
 
+/* Полный сброс состояния измерения энкодера: метки, кольцо, медиана, антиглитч.
+   Вызывается при пуске (control_reset) и при снятии TRIP_ENC командой RS.
+   PRIMASK сохраняем/восстанавливаем — EXTI энкодера может прервать запись.
+   Диагностические счётчики (глитчи/принятые) НЕ трогаем: это статистика. */
+static void enc_reset_state(void)
+{
+  uint32_t enc_reset_us = mc_us();
+  uint32_t primask = __get_PRIMASK();
+  __disable_irq();
+  enc_last_us    = enc_reset_us;
+  enc_last_d     = 0u;
+  enc_have_ctr   = 0u;
+  enc_prev_ctr   = 0u;
+  enc_have_rise  = 0u;
+  enc_first      = 1u;
+  enc_ring_sum   = 0u;
+  enc_ring_cnt   = 0u;
+  enc_ring_idx   = 0u;
+  enc_med_cnt    = 0u;
+  enc_anom_cnt   = 0u;
+  enc_med_active = 0u;
+  for (uint8_t i = 0; i < ENC_PPR; i++) enc_ring[i] = 0u;
+  if (!primask) __enable_irq();
+}
+
 static void control_reset(uint8_t src)
 {
   rst_src = src;  rst_cnt++;
@@ -1434,13 +1459,12 @@ static void control_reset(uint8_t src)
   ci_integral_fx = 0;
   enc_moved = 0u;
   enc_reason = 0u;
-  /* Новый пуск: метки энкодера сбрасываем. После стоянки возраст последнего
-     фронта огромен (таймаут его больше не «омолаживает»), и без сброса
-     TRIP_ENC (reason=1/3) сработал бы сразу после старта. */
-  enc_last_us   = mc_us();
-  enc_have_ctr  = 0u;
-  enc_have_rise = 0u;
-  enc_first     = 1u;
+  /* Новый пуск: полностью сбрасываем измерение энкодера (метки, кольцо,
+     медиану, антиглитч). Иначе после повторного пуска медиана смешала бы
+     старые периоды с новыми, а антиглитч сравнивал бы первый разгон со
+     средним от прежнего режима. Возраст фронта обнуляется — иначе TRIP_ENC
+     (reason=1/3) сработал бы сразу после старта. */
+  enc_reset_state();
   soft_start = 0;
   oc_frames = 0;
   rpm_ramp = 100;      /* стартуем всегда со 100, ползём вниз по уставке */
@@ -1630,6 +1654,7 @@ void mc_trip_reset(void)
      ток» сохраняла бы ноль. Различать тип аварии (OC / PEAK / THERMAL / HW)
      не нужно по той же причине: во всех случаях ток уже снят. */
   uint8_t had_trip = (mc_trip != TRIP_NONE) ? 1u : 0u;
+  uint8_t was      = (uint8_t)mc_trip;   /* тип защёлки ДО обнуления */
 
   mc_trip = TRIP_NONE;
   thermal_integral = 0;
@@ -1651,6 +1676,16 @@ void mc_trip_reset(void)
     sp_ff       = 0;
     i_ff_slow   = 0;
     duty_tract_sat = 0u;
+  }
+  /* RS после TRIP_ENC: без свежего окна пуска защита снова сработала бы на
+     первом же такте (now-on_tick > 5 с и age_ms > 300/3000 уже истинны).
+     Даём новый отсчёт — сброс меток/кольца энкодера, enc_moved=0 и on_tick. */
+  if (was == (uint8_t)TRIP_ENC)
+  {
+    enc_moved  = 0u;
+    enc_reason = 0u;
+    enc_reset_state();
+    on_tick = HAL_GetTick();
   }
   trip_time_ms = HAL_GetTick();
   /* После аппаратной аварии (TIM1_BKIN) MOE сброшен железом —
@@ -1923,45 +1958,37 @@ static void speed_and_limits(uint32_t dt_us)
 
   /* --- Защита от обрыва/отказа энкодера (SP0) ---------------------------
      Независимый признак — ВОЗРАСТ последнего принятого фронта (enc_last_us).
-     Различаем обрыв и заклинивание, чтобы не гасить привод по ложной причине:
-       * привод УЖЕ вращался (enc_moved, rpm_enc >= ENC_MOVE_RPM) и фронты
-         пропали при активной подаче -> обрыв линии/датчика -> TRIP_ENC;
-       * привод не двигался и ток НЕ в потолке -> тоже обрыв (мотор реально
-         крутится, но датчик молчит: петля по обратной связи разомкнута);
-       * привод не двигался и ток В ПОТОЛКЕ -> заклинивание/перегруз, его
-         ловят OC и I2t; TRIP_ENC не ставим.
-     Условие по току НЕ маскирует обрыв: при обрыве на ходу контур гонит ток
-     вверх, и старый порог «ток < половины предела» как раз это и прятал. */
+       * reason=1 — пропажа сигнала ПОСЛЕ подтверждённого движения
+         (enc_moved: обороты достигали ENC_MOVE_RPM). Датчик/линия оборвались
+         на ходу. Порог оборотов ENC_STALL_RPM + выдержка ENC_FAULT_MS.
+       * reason=3 — пуск/движение НЕ подтверждены: за ENC_START_CONFIRM_MS ход
+         так и не появился и нет свежих периодов (age_ms > ENC_TIMEOUT_US/1000
+         = 300 мс), НЕЗАВИСИМО от тока (в т.ч. при i_sat). Живой энкодер на
+         10..29 об/мин ложного трипа не даёт — age_ms остаётся малым.
+         Заклинивание при пуске по этому сигналу не отличить от обрыва
+         датчика, поэтому безопаснее остановиться; OC/I²t продолжают вести
+         перегруз. */
   {
     int32_t  rpe    = (mc_rpm_enc < 0) ? -mc_rpm_enc : mc_rpm_enc;
     uint32_t age_ms = (mc_us() - enc_last_us) / 1000u;
     uint8_t  driving = (mc_duty > (uint32_t)(PWM_MAX / 10)) ||
                        (mc_i_ref > (int32_t)(current_limit / 4));
-    uint8_t  i_sat   = (mc_i_meas > (int32_t)(current_limit * 7 / 10)) ? 1u : 0u;
 
     if (rpe >= ENC_MOVE_RPM) enc_moved = 1u;   /* ход был — обрыв отличим */
 
     if (!ol_mode && !tq_mode && mc_inverter_on && driving &&
-        rpe < ENC_STALL_RPM && age_ms > ENC_FAULT_MS)
+        enc_moved && rpe < ENC_STALL_RPM && age_ms > ENC_FAULT_MS)
     {
-      if (enc_moved || !i_sat)
-      {
-        enc_reason = 1u;      /* обрыв на ходу / разомкнутая петля */
-        trip_set(TRIP_ENC);
-      }
-      /* иначе — заклинивание под током: разбираются OC и тепловая модель */
+      enc_reason = 1u;        /* пропажа сигнала после подтверждённого движения */
+      trip_set(TRIP_ENC);
     }
 
-    /* Пуск не подтверждён: привод подан, но ход так и не появился за
-       ENC_START_CONFIRM_MS. Это ловит мёртвый датчик/разомкнутую петлю в
-       полосе ENC_STALL..ENC_MOVE (где признак reason=1 ещё молчит) и когда
-       вал так и не стронулся. Заклинивание (ток в потолке, i_sat) НЕ трогаем —
-       его ведут OC/I2t. Условие по i_sat исключает ложный обрыв при заклине. */
     if (!ol_mode && !tq_mode && mc_inverter_on && driving &&
-        !enc_moved && rpe < ENC_MOVE_RPM && !i_sat &&
-        (now - on_tick) > ENC_START_CONFIRM_MS)
+        !enc_moved && rpe < ENC_MOVE_RPM &&
+        age_ms > (ENC_TIMEOUT_US / 1000u) &&
+        (now - on_tick) >= ENC_START_CONFIRM_MS)
     {
-      enc_reason = 3u;        /* пуск не подтверждён */
+      enc_reason = 3u;        /* пуск/движение не подтверждены */
       trip_set(TRIP_ENC);
     }
   }

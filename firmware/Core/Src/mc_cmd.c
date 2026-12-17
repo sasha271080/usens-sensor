@@ -87,8 +87,16 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   mc_cmd_log_busy = 1;
   mc_cmd_log_ms[mc_cmd_log_pos] = HAL_GetTick();
   {
+    /* Нормализуем символы: кавычка, обратный слеш и управляющие байты сделали
+       бы JSON-кадр ("kl":"...") невалидным. Печатный ASCII без " и \ оставляем,
+       остальное заменяем на '?'. */
     uint32_t k = (len < 19u) ? len : 19u;
-    memcpy(mc_cmd_log[mc_cmd_log_pos], buf, k);
+    for (uint32_t i = 0; i < k; i++)
+    {
+      uint8_t c = buf[i];
+      mc_cmd_log[mc_cmd_log_pos][i] =
+        (c >= 0x20u && c <= 0x7Eu && c != '"' && c != '\\') ? (char)c : '?';
+    }
     mc_cmd_log[mc_cmd_log_pos][k] = 0;
   }
   mc_cmd_log_pos = (uint8_t)((mc_cmd_log_pos + 1) & 3u);

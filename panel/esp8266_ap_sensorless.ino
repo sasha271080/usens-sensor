@@ -837,7 +837,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
       </div>
       <ul class="legend">
         <li><b>CL</b> — ограничение тока, амперы (2.40 А ≈ 2003 отсчёта). Менять только на остановленном моторе.</li>
-        <li><b>Применить</b> отправляет CL и сверяет с прошивкой кадром cfg.</li>
+        <li><b>Применить</b> отправляет CL; фактическое значение смотрите в телеметрии.</li>
       </ul>
       <!-- Поля модели (EU/EI/UK/UH/ED/MT/UO/HV) и профили в SP0 неактивны —
            скрыты. Элементы оставлены в DOM, чтобы JS блока (modApply/onCfg/
@@ -858,7 +858,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
       </div>
     </div>
 
-    <div class="card wide" id="huntCard">
+    <div class="card wide" id="huntCard" style="display:none">
       <div class="chartbar"><h2>Автомат восстановления (HV)</h2><span id="huntMsg" class="hint">профиль из прошивки</span></div>
       <div class="modgrid">
         <label class="f">min_rpm <input type="number" id="h0" min="100" max="10000" step="10"></label>
@@ -1201,7 +1201,7 @@ async function poll(){
     st=j; render(j);
     if(window.modFreeze) window.modFreeze(j.on);
     if($('modInd')) $('modInd').textContent='west '+modFmt(j.west,0)+' · wsv '+modFmt(j.wsv,0)+' · uf '+modFmt(j.uf,1)+' · ifs '+modFmt(j.ifs,0)+' · nrw '+modFmt(j.nrw,0)+' · sint '+modFmt(j.sint,0);
-    if(!cfgAsked){ cfgAsked=true; modAsk(); }
+    /* Авто-запрос CG при первом кадре убран: команды CG в SP0 нет. */
     if($('calSt')&&j.cal!==undefined){ $('calSt').textContent='калибровка: '+j.cal+' · точка '+(j.calpt!==undefined?j.calpt:'—')+' · цель '+(j.cali!==undefined?j.cali:'—')+' мА'+(j.calpass?' · PASS':'')+' · ток '+(j.cur!==undefined?(j.cur/icnt()).toFixed(2):'—')+' А'+(j.calwhy?' · why '+j.calwhy:'')+(j.sok?' · AS сохранено':''); }
     if(csvOn && csvRows.length<20000){
       var ic0=icnt();
@@ -1911,13 +1911,9 @@ $('modBal').onclick=function(){ modProf(300,300,'0'); };
 $('modFast').onclick=function(){ if(confirm('250/250/ED1 ускоряет реакцию и может вызвать болтанку. Заполнить ползунки?')) modProf(250,250,'1'); };
 $('modReset').onclick=function(){ modProf(355,355,'1'); $('ukR').value=1480; $('uhR').value=600; $('clR').value=2.40; $('mtS').value='0'; $('uoS').value='1';
   ['euR','eiR','ukR','uhR','clR'].forEach(function(id){ var e=$(id); if(e) e.dispatchEvent(new Event('input')); }); modDirty=true; };
-$('hvChk').onchange=function(){ window.cfg=null; hvPend=true;
-  try{ localStorage.setItem('hv',this.checked?'1':'0'); }catch(e){}
-  cmd(this.checked?'HV1':'HV0');
-  $('modMsg').textContent=(this.checked?'HV1 отправлен':'HV0 отправлен')+' — проверяю по кадру…';
-  setTimeout(modAsk,400); };
-try{ if(localStorage.getItem('hv')==='1') $('hvChk').checked=true; }catch(e){}
-if($('hvChk').checked){ cmd('HV1'); hvPend=true; setTimeout(modAsk,600); }
+/* HV1/HV0 и CG в облегчённой SP0-прошивке не поддерживаются — обработчик
+   hvChk и автоотправку HV1/CG при загрузке убрали (плюс больше не сохраняем
+   ключ 'hv' в localStorage), чтобы панель не слала неподдерживаемые команды. */
 var huntDirty=false, huntSavePending=false;
 function huntAsk(){ window.hg=null; return cmd('HG'); }
 window.onHg=function(j){
