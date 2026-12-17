@@ -123,6 +123,30 @@ static volatile uint32_t enc_last_us = 0;
 static volatile uint8_t  enc_first   = 1;
 static volatile uint32_t enc_glitch  = 0;
 static volatile uint32_t enc_good    = 0;
+static volatile uint32_t enc_gl_timeout = 0;  /* период > ENC_TIMEOUT_US   */
+static volatile uint32_t enc_gl_short   = 0;  /* период < ENC_MIN_PULSE_US */
+static volatile uint32_t enc_gl_width   = 0;  /* ширина импульса вне допуска */
+static volatile uint32_t enc_gl_anom    = 0;  /* антиглитч кольца          */
+static volatile uint32_t enc_last_d     = 0;  /* последний принятый период, мкс */
+static volatile uint8_t  enc_med_active = 0;  /* 1 = работает медиана 3     */
+static volatile uint8_t  enc_moved      = 0;  /* привод уже вращался с пуска */
+static volatile uint8_t  enc_reason     = 0;  /* 0 нет, 1 обрыв, 2 залипание */
+
+/* --- Диагностика энкодера для телеметрии и панели -------------------- */
+uint32_t mc_get_enc_age_us(void) { return mc_us() - enc_last_us; }
+uint32_t mc_get_enc_period_us(void) { return enc_last_d; }
+uint32_t mc_get_enc_med_active(void) { return enc_med_active; }
+uint32_t mc_get_enc_reason(void) { return enc_reason; }
+uint32_t mc_get_enc_gl(uint8_t k)
+{
+  switch (k)
+  {
+    case 0u: return enc_gl_timeout;
+    case 1u: return enc_gl_short;
+    case 2u: return enc_gl_width;
+    default: return enc_gl_anom;
+  }
+}
 
 /* EW — целевое окно усреднения периода, мкс. Было жёстко 60000 с полом
    в 4 периода: на 60 об/мин это 67 мс задержки и просадка под нагрузкой,
@@ -149,7 +173,7 @@ static void enc_push_period(uint32_t d, uint32_t now)
 {
   if (d > ENC_TIMEOUT_US)
   {
-    enc_glitch++;
+    enc_glitch++; enc_gl_timeout++;
     enc_med_cnt = 0;                   /* после остановки медиана только по новым */
     enc_last_us = now;
     return;
@@ -157,12 +181,13 @@ static void enc_push_period(uint32_t d, uint32_t now)
 
   if (d < ENC_MIN_PULSE_US)
   {
-    enc_glitch++;                      /* дребезг: период не принимаем */
+    enc_glitch++; enc_gl_short++;      /* дребезг: период не принимаем */
     return;
   }
 
   enc_good++;
   enc_last_us = now;
+  enc_last_d = d;
 
   /* Антизалипание нужно там, где период короткий и аномалия означает
      помеху. На низах (период > 3 мс) вдвое больший период — это
@@ -190,7 +215,7 @@ static void enc_push_period(uint32_t d, uint32_t now)
       }
       else if (!slowing)
       {
-        enc_glitch++;
+        enc_glitch++; enc_gl_anom++;
       }
       return;
     }
@@ -234,7 +259,7 @@ void mc_enc_edge(void)
   uint32_t w = now - enc_t_rise;       /* ширина импульса */
   if (w < ENC_MIN_WIDTH_US || w > ENC_TIMEOUT_US)
   {
-    enc_glitch++;
+    enc_glitch++; enc_gl_width++;
     return;
   }
   enc_last_w = w;
@@ -315,6 +340,7 @@ static int32_t enc_read_rpm(void)
        (4.3 мс на 232 об/мин); выше 333 об/мин путь не меняется. */
     uint8_t use_med3 = (mcnt >= 3u && med3 >= 3000u) ? 1u : 0u;
     if (use_med3) last = med3;
+    enc_med_active = use_med3;
 
     uint32_t win = (enc_win_us > 0u) ? enc_win_us : 60000u;
     uint32_t n = (last > 0u) ? (win / last) : (uint32_t)ENC_PPR;
@@ -675,7 +701,6 @@ static uint32_t tick_cnt = 0;
 static uint32_t ramp_last_us = 0;
 static uint32_t telem_last_us = 0;
 static uint32_t loop_alive_us = 0;
-static uint32_t enc_fault_us = 0;
 
 /* Двойной буфер JSON. Кадр доходит до ~1200 Б (профиль mk/mi/md/bk/
    bki/bkd/mcf + 7-значные счётчики), поэтому 1024 не хватало: snprintf
@@ -1367,7 +1392,8 @@ static void control_reset(uint8_t src)
   sp_err_prev_fx = 0;
   sp_err_filt_fx = 0;
   ci_integral_fx = 0;
-  enc_fault_us = 0;
+  enc_moved = 0u;
+  enc_reason = 0u;
   soft_start = 0;
   oc_frames = 0;
   rpm_ramp = 100;      /* стартуем всегда со 100, ползём вниз по уставке */
@@ -2017,58 +2043,61 @@ static void speed_and_limits(uint32_t dt_us)
 
   current_limit = lim;
 
-  /* --- Защита от разгона и от обрыва энкодера ---------------------------
-     enc_fault_us сбрасывается ниже при живом rpm (rpm >= 10). Окно выросло
-     до 3 с: при отрисовке дисплея цикл может подтормаживать, и устаревший
-     ноль rpm не должен читаться как обрыв датчика. */
-  /* Защиты берут энкодер, пока он даёт ненулевые обороты; если он молчит —
-     выбранный источник (модель). Так сторож остаётся независимым от контура. */
-  /* В SP1 защиты не должны зависеть от энкодера: он физически читается,
-     но в контур/защиты не входит. Иначе шум датчика даёт ложный OVERSPEED. */
-  int32_t rpm_prot = (mc_rpm_enc != 0) ? mc_rpm_enc : mc_rpm_meas;
-
-  if (rpm_prot > (RPM_MAX + RPM_MAX / 5))
-    trip_set(TRIP_OVERSPEED);
-
-  /* Обрыв датчика: ШИМ есть, отклика нет. Но если при этом ток ВЫСОКИЙ —
-     вал реально стоит (заклинило, перегруз), и это не датчик: для такого
-     есть TRIP_ARM. Иначе медленный набор тока на неподвижном валу через
-     3 с давал ложный TRIP_ENC на исправном энкодере. */
-  if (!ol_mode && !tq_mode && mc_inverter_on && !soft_start &&
-      mc_duty > (uint32_t)(PWM_MAX / 5) && mc_rpm_enc < 10 &&
-      mc_i_meas < (int32_t)(current_limit / 2))
+  /* --- Защита от обрыва/отказа энкодера (SP0) ---------------------------
+     Независимый признак — ВОЗРАСТ последнего принятого фронта (enc_last_us).
+     Различаем обрыв и заклинивание, чтобы не гасить привод по ложной причине:
+       * привод УЖЕ вращался (enc_moved, rpm_enc >= ENC_MOVE_RPM) и фронты
+         пропали при активной подаче -> обрыв линии/датчика -> TRIP_ENC;
+       * привод не двигался и ток НЕ в потолке -> тоже обрыв (мотор реально
+         крутится, но датчик молчит: петля по обратной связи разомкнута);
+       * привод не двигался и ток В ПОТОЛКЕ -> заклинивание/перегруз, его
+         ловят OC и I2t; TRIP_ENC не ставим.
+     Условие по току НЕ маскирует обрыв: при обрыве на ходу контур гонит ток
+     вверх, и старый порог «ток < половины предела» как раз это и прятал. */
   {
-    if (enc_fault_us == 0) enc_fault_us = now;
-    else if ((now - enc_fault_us) > ENC_FAULT_MS) trip_set(TRIP_ENC);
-  }
-  else enc_fault_us = 0;
+    int32_t  rpe    = (mc_rpm_enc < 0) ? -mc_rpm_enc : mc_rpm_enc;
+    uint32_t age_ms = (mc_us() - enc_last_us) / 1000u;
+    uint8_t  driving = (mc_duty > (uint32_t)(PWM_MAX / 10)) ||
+                       (mc_i_ref > (int32_t)(current_limit / 4));
+    uint8_t  i_sat   = (mc_i_meas > (int32_t)(current_limit * 7 / 10)) ? 1u : 0u;
 
-  /* --- Залипание датчика: заполнение под потолком, а обороты не растут.
-        Было: антизалипание кольца не давало разгону перезаполнить буфер
-        периодов, rpm залипал (в логе — 307 при росте duty вдвое), регулятор
-        честно отрабатывал враньё и гнал мотор вразнос. Если после исправления
-        кольца rpm снова встанет колом при высоком заполнении — это уже не
-        антизалипание, а реальный обрыв/дребезг датчика, и лучше остановиться
-        по защите, чем жечь мотор. */
+    if (rpe >= ENC_MOVE_RPM) enc_moved = 1u;   /* ход был — обрыв отличим */
+
+    if (!ol_mode && !tq_mode && mc_inverter_on && !soft_start && driving &&
+        rpe < ENC_STALL_RPM && age_ms > ENC_FAULT_MS)
+    {
+      if (enc_moved || !i_sat)
+      {
+        enc_reason = 1u;      /* обрыв на ходу / разомкнутая петля */
+        trip_set(TRIP_ENC);
+      }
+      /* иначе — заклинивание под током: разбираются OC и тепловая модель */
+    }
+  }
+
+  /* --- Залипание показания: ШИМ высокий, обороты не меняются -------------
+     Ловит «застывшее» кольцо (дребезг/залипание фронта) при реальном
+     вращении. Порог по ШИМ — половина PWM_MAX, чтобы работать и при DL < 75 %. */
   {
     static int32_t  rpm_prev = 0;
     static uint32_t stuck_us = 0;
-    if (!ol_mode && !tq_mode && mc_inverter_on && mc_duty > (uint32_t)(PWM_MAX * 3 / 4))
+    uint8_t driving = (mc_duty > (uint32_t)(PWM_MAX / 2)) ||
+                      (mc_i_ref > (int32_t)(current_limit * 3 / 4));
+    if (!ol_mode && !tq_mode && mc_inverter_on && driving)
     {
       int32_t d = mc_rpm_enc - rpm_prev;
       if (d < 0) d = -d;
-      /* Порог 5, а не точное равенство: на низких оборотах фильтрованный
-         rpm подолгу стоит на одном числе из-за грубости 60 PPR. */
+      /* Порог 5: на низких оборотах фильтрованный rpm подолгу стоит из-за
+         грубости 60 PPR. */
       if (d < 5)
       {
         if (stuck_us == 0) stuck_us = now;
-        else if ((now - stuck_us) > 1500000u) trip_set(TRIP_ENC);
+        else if ((now - stuck_us) > 1500000u) { enc_reason = 2u; trip_set(TRIP_ENC); }
       }
       else { stuck_us = 0; rpm_prev = mc_rpm_enc; }
     }
     else { stuck_us = 0; rpm_prev = mc_rpm_enc; }
   }
-
   /* --- Достоверность датчика тока ------------------------------------------
      Есть заметный ШИМ — ток ОБЯЗАН быть. Нулевой ток при работающем
      двигателе означает обрыв шунта или усилителя, а не лёгкую нагрузку.
@@ -2466,7 +2495,7 @@ static void telemetry(void)
       "\"kpu\":%ld,\"kiu\":%ld,\"kdu\":%ld,\"kpm\":%ld,\"kdm\":%ld,"
       "\"bk\":%ld,\"bki\":%ld,\"bkd\":%ld,"
       "\"cikp\":%ld,\"ciki\":%ld,\"ovr\":%lu,\"tfr\":%lu,\"uok\":%lu,\"ubs\":%lu,\"tfo\":%lu,\"esp\":%lu,\"eduty\":%lu,"
-      "\"eg\":%lu,\"eok\":%lu,"
+      "\"eg\":%lu,\"eok\":%lu,\"ew\":%lu,\"eper\":%lu,\"eage\":%lu,\"emed\":%u,\"eglt\":%lu,\"egls\":%lu,\"eglw\":%lu,\"egla\":%lu,\"ereason\":%u,"
       "\"bst\":%u,\"bt\":%lu,"
       "\"wtx\":%lu,\"wdr\":%lu,\"wrx\":%lu,\"won\":%u,"
       "\"nc\":%u,\"nt\":%lu,\"nm\":%lu,"
@@ -2501,6 +2530,11 @@ static void telemetry(void)
       (unsigned long)telem_fmt_over,
       (unsigned long)enc_spread_pct(), (unsigned long)mc_get_enc_duty(),
       (unsigned long)mc_get_enc_glitch(), (unsigned long)mc_get_enc_good(),
+      (unsigned long)enc_win_us, (unsigned long)mc_get_enc_period_us(),
+      (unsigned long)mc_get_enc_age_us(), (unsigned)mc_get_enc_med_active(),
+      (unsigned long)mc_get_enc_gl(0), (unsigned long)mc_get_enc_gl(1),
+      (unsigned long)mc_get_enc_gl(2), (unsigned long)mc_get_enc_gl(3),
+      (unsigned)mc_get_enc_reason(),
       (unsigned)(boost_us > 0 && boost_us < boost_time_ms * 1000u),
       (unsigned long)boost_time_ms,
       (unsigned long)wifi_tx_frames, (unsigned long)wifi_tx_drops,
@@ -2712,6 +2746,7 @@ void mc_task(void)
       enc_stat_us = now_us;
       enc_glitch_win = enc_glitch; enc_good_win = enc_good;
       enc_glitch = 0; enc_good = 0;
+      enc_gl_timeout = 0; enc_gl_short = 0; enc_gl_width = 0; enc_gl_anom = 0;
       pot_glitch_win = 0;
     }
   }

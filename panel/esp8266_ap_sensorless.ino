@@ -635,6 +635,31 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
     </div>
 
     <div class="card">
+      <h2>Энкодер</h2>
+      <div class="row"><span>обороты контур / сырой</span><b id="encRpm">—</b></div>
+      <div class="row"><span>годные фронты /с (eok)</span><b id="encEok">—</b></div>
+      <div class="row"><span>глюки /с (eg)</span><b id="encEg">—</b></div>
+      <div class="row"><span>разброс периодов, ‰ (esp)</span><b id="encEsp">—</b></div>
+      <div class="row"><span>скважность прорези, ‰ (eduty)</span><b id="encDuty">—</b></div>
+      <div class="row"><span>заполнение кольца (ecnt)</span><b id="encCnt">—</b></div>
+      <div class="row"><span>последний период (eper)</span><b id="encPer">—</b></div>
+      <div class="row"><span>возраст фронта (eage)</span><b id="encAge">—</b></div>
+      <div class="row"><span>медиана 3 на низах (emed)</span><b id="encMed">—</b></div>
+      <div class="row"><span>глюки: таймаут/коротк./ширина/антигл.</span><b id="encGl">—</b></div>
+      <div class="row"><span>FR / FD / EW</span><b id="encFrFd">—</b></div>
+      <div class="row"><span>защита TRIP_ENC</span><b id="encTrip">—</b></div>
+      <pre id="encLog" style="font:11px/1.5 ui-monospace,Consolas,monospace;color:var(--dim);max-height:120px;overflow:auto;background:#0d1218;border:1px solid var(--line);border-radius:8px;padding:8px;margin-top:8px;white-space:pre-wrap">—</pre>
+      <ul class="legend">
+        <li><b>eok/eg</b> — годные и забракованные фронты за секунду.</li>
+        <li><b>esp</b> — разброс периодов за оборот в промилле (биение диска): 0 идеально, 100 = 10 %.</li>
+        <li><b>eduty</b> — скважность прорези в промилле: 500 = прорезь равна перемычке.</li>
+        <li><b>eper/eage</b> — последний принятый период и возраст последнего фронта (мкс): растёт при обрыве/остановке.</li>
+        <li><b>emed</b> — на низких оборотах (<333 об/мин) работает медиана трёх периодов.</li>
+        <li><b>TRIP_ENC</b> — защита: «обрыв» (были фронты, потом пропали) или «залипание» (ШИМ высокий, обороты стоят).</li>
+      </ul>
+    </div>
+
+    <div class="card">
       <h2>Управление</h2>
       <div class="btns">
         <button class="pri" id="armBtn">Разблокировать</button>
@@ -959,6 +984,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
         <label class="f">FR<input type="number" id="fr" min="1" max="4" step="1"></label>
         <label class="f">FD<input type="number" id="fd" min="1" max="4" step="1"></label>
         <label class="f">SL<input type="number" id="sl" min="1" max="32" step="1"></label>
+        <label class="f">EW, мкс<input type="number" id="ew" min="1000" max="60000" step="1000" placeholder="6000"></label>
         <label class="f">BT, мс<input type="number" id="bt" min="0" max="5000" step="100"></label>
         <label class="f">CP<input type="number" id="cp" min="1" max="5000" step="1"></label>
         <label class="f">CI<input type="number" id="ci" min="0" max="5000" step="1"></label>
@@ -975,6 +1001,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
         <li><b>FR</b> — 1..4; больше — сильнее сглаживает обороты, больше запаздывание.</li>
         <li><b>FD</b> — 1..4; больше — сильнее сглаживает D, меньше реакция на шум.</li>
         <li><b>SL</b> — 1..32; больше — реже пересчёт контура: медленнее, но устойчивее; заводское 16.</li>
+        <li><b>EW</b> — 1000..60000 мкс; окно усреднения периода энкодера (RAM, после сброса 6000). Меньше — быстрее реакция, больше — глаже.</li>
         <li><b>BT</b> — 0 или 100..5000 мс; больше — дольше держит 1,6× тока при набросе; 1..99 не принимается.</li>
         <li><b>CP</b> — 1..5000; больше — жёстче держит ток, но склоннее к раскачке.</li>
         <li><b>CI</b> — 0..5000; больше — быстрее убирает ошибку, но склоннее к перерегулированию.</li>
@@ -1224,7 +1251,7 @@ csvRows.push([(Date.now()/1000).toFixed(2), j.rpm, j.rpm_set,
         j.bk, j.bki, j.bkd,
         j.cikp, j.ciki,
         (j.th!==undefined?(j.th/10).toFixed(1):''), (j.rr!==undefined?j.rr:''), (j.pl!==undefined?j.pl:''), (j.thp!==undefined?(j.thp/10).toFixed(0):''), (j.thf!==undefined?j.thf:''), (j.tht!==undefined?j.tht:''), (j.thi!==undefined?j.thi:''),
-        j.eg, j.eok, j.esp, j.eduty, j.ovr,
+        j.eg, j.eok, (j.ew!==undefined?j.ew:''), (j.eper!==undefined?j.eper:''), (j.eage!==undefined?j.eage:''), (j.emed!==undefined?j.emed:''), (j.eglt!==undefined?j.eglt:''), (j.egls!==undefined?j.egls:''), (j.eglw!==undefined?j.eglw:''), (j.egla!==undefined?j.egla:''), (j.ereason!==undefined?j.ereason:''), j.esp, j.eduty, j.ovr,
         j.fr, j.fd, j.sl, j.ss, j.ru, j.rd, j.bt,
         (j.cls/ic0).toFixed(2), (j.cn/ic0).toFixed(2),
         j.tcap, j.tband, j.tdz, j.trate,
@@ -1364,6 +1391,29 @@ function render(j){
   /* Версия STM32 приходит в кадре (mfw), версия ESP — своя константа,
      её панель берёт из /api/info. Обе стоят рядом в «Состоянии». */
   if(j.mfw && $('sFwStm')) $('sFwStm').textContent=j.mfw;
+  /* --- Диагностика энкодера ------------------------------------------- */
+  if($('encRpm')) $('encRpm').textContent=(j.rpm!==undefined?j.rpm:'—')+' / '+(j.renc!==undefined?j.renc:'—');
+  if($('encEok')) $('encEok').textContent=(j.eok!==undefined?j.eok:'—');
+  if($('encEg'))  $('encEg').textContent=(j.eg!==undefined?j.eg:'—');
+  if($('encEsp')) $('encEsp').textContent=(j.esp!==undefined?j.esp:'—');
+  if($('encDuty'))$('encDuty').textContent=(j.eduty!==undefined?j.eduty:'—');
+  if($('encCnt')) $('encCnt').textContent=(j.ecnt!==undefined?j.ecnt:'—');
+  if($('encPer')) $('encPer').textContent=(j.eper!==undefined?j.eper:'—')+' мкс';
+  if($('encAge')) $('encAge').textContent=(j.eage!==undefined?j.eage:'—')+' мкс';
+  if($('encMed')) $('encMed').textContent=(j.emed?'ДА':'—');
+  if($('encGl'))  $('encGl').textContent='т'+(j.eglt||0)+' к'+(j.egls||0)+' ш'+(j.eglw||0)+' а'+(j.egla||0);
+  if($('encFrFd'))$('encFrFd').textContent=(j.fr!==undefined?j.fr:'—')+' / '+(j.fd!==undefined?j.fd:'—')+' / '+(j.ew!==undefined?j.ew:'—');
+  if($('encTrip')){
+    var er=(j.trip===4)?('TRIP_ENC'+(j.ereason===1?' · обрыв':(j.ereason===2?' · залипание':''))):'—';
+    setTxt('encTrip', er, (j.trip===4)?'v-warn':'v-ok');
+  }
+  if($('encLog')){
+    window.encLogN=(window.encLogN||0)+1;
+    if(window.encLogN%10===0){
+      var l=new Date().toLocaleTimeString().slice(0,8)+' eok '+(j.eok||0)+' eg '+(j.eg||0)+' esp '+(j.esp||0)+' eduty '+(j.eduty||0)+' eper '+(j.eper||0)+' eage '+(j.eage||0)+' med '+(j.emed?1:0)+' trip '+j.trip+(j.trip===4?(' ('+j.ereason+')'):'');
+      var el=$('encLog'); el.textContent=(l+'\n'+el.textContent).split('\n').slice(0,10).join('\n');
+    }
+  }
   if(j.mt!==undefined && $('mt')) $('mt').value=String(j.mt);
   setTxt('olState', j.ol?('включён · '+((j.olduty||0)/10).toFixed(1)+' %'):'выключен', j.ol?'v-warn':'');
   if(j.ol) setVal('op', j.olduty);
@@ -1687,7 +1737,7 @@ $('csvBtn').onclick=function(){
   }
   csvOn=false;
   $('csvBtn').textContent='Записать CSV'; $('csvBtn').classList.remove('on');
-  var head='t,rpm,rpm_set,renc,eq,cur_a,rms_a,duty_pct,trip,iref_a,cl_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,kpm,kdm,bk,bki,bkd,cikp,ciki,th,rr,pl,thp,thf,tht,thi,eg,eok,esp,eduty,ovr,fr,fd,sl,ss,ru,rd,bt,cls_a,cn_a,tcap,tband,tdz,trate,timax_a,tfloor_a,thold,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,soft,ecnt,mfw,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,nc,nt,nm,kl,cmd\n';
+  var head='t,rpm,rpm_set,renc,eq,cur_a,rms_a,duty_pct,trip,iref_a,cl_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,kpm,kdm,bk,bki,bkd,cikp,ciki,th,rr,pl,thp,thf,tht,thi,eg,eok,ew,eper,eage,emed,eglt,egls,eglw,egla,ereason,esp,eduty,ovr,fr,fd,sl,ss,ru,rd,bt,cls_a,cn_a,tcap,tband,tdz,trate,timax_a,tfloor_a,thold,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,soft,ecnt,mfw,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,nc,nt,nm,kl,cmd\n';
   var blob=new Blob([head+csvRows.join('')],{type:'text/csv;charset=utf-8'});
   var a=document.createElement('a');
   a.href=URL.createObjectURL(blob);
@@ -1725,7 +1775,7 @@ $('adGo').onclick=function(){ var v=parseFloat($('ad').value); if(v>=0) cmd('AD'
 
 $('advGo').onclick=function(){
   var L=[], v, i;
-  var m=[['fr','FR','fr'],['fd','FD','fd'],['sl','SL','sl'],['cp','CP','cikp'],
+  var m=[['fr','FR','fr'],['fd','FD','fd'],['sl','SL','sl'],['ew','EW','ew'],['cp','CP','cikp'],
          ['ci','CI','ciki'],['nt','NT','nt'],['nm','NM','nm'],['bt','BT','bt']];
   for(i=0;i<m.length;i++){
     v=parseInt($(m[i][0]).value,10);

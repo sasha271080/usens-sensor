@@ -134,6 +134,8 @@ typedef enum
 #define ENC_TIMEOUT_US      300000u /* нет фронтов -> обороты строго 0        */
 #define ENC_MIN_PULSE_US    50u     /* короче — дребезг                       */
 #define ENC_MIN_WIDTH_US    15u     /* импульс уже — помеха, не прорезь      */
+#define ENC_MOVE_RPM        30u     /* выше — считаем, что привод реально ехал */
+#define ENC_STALL_RPM       10u     /* ниже — нет вращения                      */
 #define ENC_USE_CENTER      1       /* 1 = по центрам прорезей, 0 = старый   */
 #define BTN_DEB_MS          30u
 
@@ -293,6 +295,11 @@ int32_t  mc_get_enc_spread_pct(void);
 uint32_t mc_get_enc_duty(void);
 uint32_t mc_get_enc_glitch(void);
 uint32_t mc_get_enc_good(void);
+uint32_t mc_get_enc_age_us(void);      /* возраст последнего фронта, мкс   */
+uint32_t mc_get_enc_period_us(void);   /* последний принятый период, мкс   */
+uint32_t mc_get_enc_med_active(void);  /* 1 = работает медиана 3 периодов  */
+uint32_t mc_get_enc_reason(void);      /* причина TRIP_ENC: 0/1/2          */
+uint32_t mc_get_enc_gl(uint8_t k);     /* глитчи: 0 таймаут,1 короткий,2 ширина,3 антиглитч */
 uint32_t mc_stack_used(void);        /* фактический максимум стека, байт */
 
 extern volatile uint16_t mc_adc_buf[ADC_BUF_LEN];
