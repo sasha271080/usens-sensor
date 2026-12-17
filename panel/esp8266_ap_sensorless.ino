@@ -2049,7 +2049,6 @@ static bool cmdAllowed(const String &c)
     "TR", "TM", "TF", "TS", "CP", "CI", "CL", "CN", "DL", "FR", "FD", "SL",
     "WE", "P"
   };
-  };
   for (size_t i = 0; i < sizeof(NUM) / sizeof(NUM[0]); i++)
   {
     size_t L = strlen(NUM[i]);
@@ -2513,6 +2512,3 @@ void loop()
 
   if (mdnsReady) MDNS.update();
 }
-
-
-
