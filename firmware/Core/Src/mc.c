@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-enc5"
+#define MCU_FW "30c84c5-enc6"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -1596,11 +1596,13 @@ void mc_trip_set_external(mc_trip_t t) { trip_set(t); }
 /* Аппаратная авария по входу TIM1_BKIN (компаратор шунта). Вызывается из
    TIM1_BRK_IRQHandler. Ключ уже погашен железом (MOE сброшен аппаратурой),
    здесь фиксируем защёлку и приводим ПО в состояние «снято». */
-static uint16_t hw_cnt = 0;
+static uint32_t hw_cnt = 0;
+static uint32_t hw_false_cnt = 0;
+static uint8_t  hw_stop_pending = 0u;
+static uint32_t hw_stop_confirm_tick = 0u;
 
 void mc_hw_trip(void)
 {
-  hw_cnt++;
 
   /* Аппаратная защита выключена командой HW0: срыв игнорируем — ключ уже
      погашен железом, возвращаем MOE. */
@@ -1617,6 +1619,7 @@ void mc_hw_trip(void)
      (записи 16.11, ht растёт). */
   if (mc_i_meas < 400)
   {
+    hw_false_cnt++;
     __HAL_TIM_MOE_ENABLE(&htim1);
     return;
   }
@@ -1625,7 +1628,12 @@ void mc_hw_trip(void)
      TRIP_PEAK/TRIP_THERMAL, а следом компаратор, в логе должен остаться
      первый (более информативный для подбора порогов) код. Аппаратный
      срыв пишется только когда аварий не было. */
-  if (mc_trip == TRIP_NONE) { mc_trip = TRIP_HW; trip_time_ms = HAL_GetTick(); }
+  if (mc_trip == TRIP_NONE)
+  {
+    mc_trip = TRIP_HW;
+    trip_time_ms = HAL_GetTick();
+    hw_cnt++;
+  }
   mc_inverter_on = 0;
   mc_duty    = 0;
   ci_integral_fx = 0;
@@ -1687,11 +1695,25 @@ void mc_trip_reset(void)
     enc_reset_state();
     on_tick = HAL_GetTick();
   }
+  /* После TRIP_HW нельзя оставлять выход закрытым от аварии, но нельзя
+     возвращать MOE сразу, пока вал ещё движется по инерции. Сбросом
+     подтверждаем намерение перезапустить только после реальной остановки;
+     энкодер получает новое окно запуска. */
+  if (was == (uint8_t)TRIP_HW)
+  {
+    enc_moved  = 0u;
+    enc_reason = 0u;
+    enc_reset_state();
+    on_tick = HAL_GetTick();
+    hw_stop_pending = 1u;
+    hw_stop_confirm_tick = 0u;
+    __HAL_TIM_MOE_DISABLE(&htim1);
+  }
+  else
+  {
+    __HAL_TIM_MOE_ENABLE(&htim1);
+  }
   trip_time_ms = HAL_GetTick();
-  /* После аппаратной аварии (TIM1_BKIN) MOE сброшен железом —
-     возвращаем его командой reset. Если источник аварии устранён,
-     включение кнопкой поднимется нормально. */
-  __HAL_TIM_MOE_ENABLE(&htim1);
 }
 
 /* ==========================================================================
@@ -2234,14 +2256,26 @@ static void button_task(void)
        закрытым — иначе состояние противоречиво: «авария есть, выход жив». */
     if (mc_trip == TRIP_HW)
     {
-      mc_trip = TRIP_NONE;
-      __HAL_TIM_MOE_ENABLE(&htim1);
+      int32_t rpe = (mc_rpm_enc < 0) ? -mc_rpm_enc : mc_rpm_enc;
+      if (!hw_stop_pending && rpe < RPM_MIN)
+      {
+        mc_trip = TRIP_NONE;
+        __HAL_TIM_MOE_ENABLE(&htim1);
+      }
+      else
+      {
+        next = 0;
+      }
     }
   }
   if (!next && mc_inverter_on)
   {
     control_reset(2);
   }
+  /* Активная защёлка и окно останова после TRIP_HW запирают выход.
+     Это не даёт тумблеру оставаться в состоянии ON под latch и не позволяет
+     soft_start расти без реального разрешённого запуска. */
+  if (mc_trip != TRIP_NONE || hw_stop_pending) next = 0;
   mc_inverter_on = next;
   start_prev     = next;
 
@@ -2408,7 +2442,7 @@ static void telemetry(void)
       "\"bst\":%u,\"bt\":%lu,"
       "\"wtx\":%lu,\"wdr\":%lu,\"wrx\":%lu,\"won\":%u,"
       "\"nc\":%u,\"nt\":%lu,\"nm\":%lu,"
-      "\"tg\":%ld,\"rmp\":%ld,\"rs\":%u,\"rn\":%u,\"ht\":%u,"
+      "\"tg\":%ld,\"rmp\":%ld,\"rs\":%u,\"rn\":%u,\"ht\":%u,\"hff\":%u,"
       "\"soft\":%lu,\"ecnt\":%u,\"mfw\":\"%s\",\"kl\":\"%s\","
       "\"swant\":%ld,\"sint\":%ld,\"wp\":%ld,\"ff\":%ld}\r\n",
       (long)mc_i_meas, (unsigned long)mc_rms, (unsigned long)mc_pot_raw, (unsigned long)tq_pot_raw,
@@ -2449,7 +2483,8 @@ static void telemetry(void)
       (unsigned long)wifi_tx_frames, (unsigned long)wifi_tx_drops,
       (unsigned long)wifi_rx_cmds, (unsigned)mc_wifi_online(),
       (unsigned)nc_en, (unsigned long)nc_thr, (unsigned long)nc_mul,
-      (long)rpm_target, (long)rpm_ramp, (unsigned)rst_src, (unsigned)rst_cnt, (unsigned)hw_cnt,
+      (long)rpm_target, (long)rpm_ramp, (unsigned)rst_src, (unsigned)rst_cnt,
+      (unsigned)hw_cnt, (unsigned)hw_false_cnt,
       (unsigned long)soft_start, (unsigned)enc_ring_cnt, MCU_FW, mc_cmd_last(),
       (long)sp_want, (long)sp_integral_fx,
       (long)sp_want_pid, (long)sp_ff);
@@ -3023,6 +3058,29 @@ void mc_task(void)
     pwm_apply(mc_duty);
   }
   }  /* конец while (half_ready || full_ready) */
+
+  /* RS после TRIP_HW: ждать реального останова и выдержку, затем разрешить
+     аппаратный выход. Пока pending установлен, button_task держит mc_inverter_on
+     в нуле и не даёт soft_start расти под защёлкой. */
+  if (hw_stop_pending)
+  {
+    int32_t rpe = (mc_rpm_enc < 0) ? -mc_rpm_enc : mc_rpm_enc;
+    uint32_t now_ms = HAL_GetTick();
+    if (rpe < RPM_MIN)
+    {
+      if (hw_stop_confirm_tick == 0u) hw_stop_confirm_tick = now_ms;
+      if ((uint32_t)(now_ms - hw_stop_confirm_tick) >= 500u)
+      {
+        hw_stop_pending = 0u;
+        hw_stop_confirm_tick = 0u;
+        __HAL_TIM_MOE_ENABLE(&htim1);
+      }
+    }
+    else
+    {
+      hw_stop_confirm_tick = 0u;
+    }
+  }
 
   /* Сторож контура: ни одного блока не пришло (сбой АЦП/DMA) */
   if (!processed)
