@@ -1138,8 +1138,15 @@ async function poll(){
   if(pollBusy) return;
   if(cmdOn) return;          /* идёт запись — не отнимаем у сервера соединение */
   pollBusy=true;
+  var pCtl=null, pTmo=null;
   try{
-    var r=await fetch('/api/data',{cache:'no-store'});
+    var pOpts={cache:'no-store'};
+    if(window.AbortController){
+      pCtl=new AbortController();
+      pOpts.signal=pCtl.signal;
+      pTmo=setTimeout(function(){ pCtl.abort(); }, 800);
+    }
+    var r=await fetch('/api/data',pOpts);
     var h=r.headers.get('X-Stm')||'none';
     var age=parseInt(r.headers.get('X-Frame-Age')||'0',10)||0;
     var j=JSON.parse(await r.text());
@@ -1190,7 +1197,7 @@ csvRows.push([(Date.now()/1000).toFixed(2), j.rpm, j.rpm_set,
     if(h==='ok'){ link(true,'STM32: онлайн'); dim(false); pushHist(j); }
     else { link(false,'STM32: молчит '+Math.round(age/1000)+' с'); dim(true); }
   }catch(e){ dim(true); link(false,'STM32: нет связи'); }
-  finally{ pollBusy=false; }
+  finally{ if(pTmo) clearTimeout(pTmo); pollBusy=false; }
 }
 
 function dim(on){

@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-enc4"
+#define MCU_FW "30c84c5-enc5"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -1697,8 +1697,8 @@ void mc_trip_reset(void)
 /* ==========================================================================
  *  ОБРАБОТКА ПОЛОВИНЫ БУФЕРА АЦП
  * ========================================================================== */
-void mc_adc_half(void) { adc_seq++; if (half_ready || full_ready) adc_overrun++; half_ready = 1; }
-void mc_adc_full(void) { adc_seq++; if (half_ready || full_ready) adc_overrun++; full_ready = 1; }
+void mc_adc_half(void) { adc_seq++; half_ready = 1; }
+void mc_adc_full(void) { adc_seq++; full_ready = 1; }
 
 static int16_t fast_clamp(int32_t v)
 {
