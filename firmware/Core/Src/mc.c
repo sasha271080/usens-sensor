@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-enc3"
+#define MCU_FW "30c84c5-enc4"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -1963,7 +1963,7 @@ static void speed_and_limits(uint32_t dt_us)
          на ходу. Порог оборотов ENC_STALL_RPM + выдержка ENC_FAULT_MS.
        * reason=3 — пуск/движение НЕ подтверждены: за ENC_START_CONFIRM_MS ход
          так и не появился и нет свежих периодов (age_ms > ENC_TIMEOUT_US/1000
-         = 300 мс), НЕЗАВИСИМО от тока (в т.ч. при i_sat). Живой энкодер на
+         = 300 мс), НЕЗАВИСИМО от тока. Живой энкодер на
          10..29 об/мин ложного трипа не даёт — age_ms остаётся малым.
          Заклинивание при пуске по этому сигналу не отличить от обрыва
          датчика, поэтому безопаснее остановиться; OC/I²t продолжают вести
@@ -2390,7 +2390,7 @@ static void telemetry(void)
     if (mc_trip_log_req)  { trip_log_dump(); return; }
 
     int len = snprintf(sbuf[jsel], sizeof(sbuf[jsel]),
-      "{\"cur\":%ld,\"rms\":%lu,\"pot\":%lu,\"tqp\":%lu,\"rpm\":%ld,\"rpm_set\":%ld,\"renc\":%ld,\"eq\":%u,"
+      "{\"cur\":%ld,\"rms\":%lu,\"pot\":%lu,\"tqp\":%lu,\"rpm\":%ld,\"rpm_set\":%ld,\"renc\":%ld,"
       "\"limit\":%lu,\"auto\":%u,\"rip\":%u,\"on\":%u,\"on_sw\":%u,\"ul\":%u,\"cl\":%lu,\"cls\":%lu,\"dl\":%u,"
       "\"cn\":%lu,"
       "\"fr\":%lu,\"fd\":%lu,\"sl\":%lu,"
@@ -2412,7 +2412,7 @@ static void telemetry(void)
       "\"soft\":%lu,\"ecnt\":%u,\"mfw\":\"%s\",\"kl\":\"%s\","
       "\"swant\":%ld,\"sint\":%ld,\"wp\":%ld,\"ff\":%ld}\r\n",
       (long)mc_i_meas, (unsigned long)mc_rms, (unsigned long)mc_pot_raw, (unsigned long)tq_pot_raw,
-      (long)mc_rpm_meas, (long)mc_rpm_set, (long)mc_rpm_enc, (unsigned)0u,
+      (long)mc_rpm_meas, (long)mc_rpm_set, (long)mc_rpm_enc,
       (unsigned long)current_limit, (unsigned)pid_auto, (unsigned)pid_ripple,
       (unsigned)mc_inverter_on, (unsigned)inverter_sw, (unsigned)mc_armed,
       (unsigned long)current_limit, (unsigned long)current_limit_set,

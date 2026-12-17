@@ -352,9 +352,6 @@ a{color:var(--acc);text-decoration:none}
   <div class="row"><span>задание тока</span><b id="irefA">—</b></div>
   <div class="row"><span>порог с PA3</span><b id="tqA">—</b></div>
   <div class="bar" style="margin-top:2px"><i id="tqBar"></i></div>
-  <div class="row"><span>напряжение двигателя</span><b id="mvV">—</b></div>
-  <div class="row"><span>P расчётная (mv × Iср)</span><b id="pW">—</b></div>
-  <div class="row"><span>P оценка (umv × Iср)</span><b id="pTermW">—</b></div>
 </div>
 
 <div class="card">
@@ -415,9 +412,6 @@ async function tick(){
       var tqA=(j.tqp||0)/IC;
       $('tqA').textContent=fmt(tqA,2)+' А'+(clA>0?(' / '+fmt(clA,2)):'');
       bar('tqBar', clA>0?tqA/clA*100:0);
-      $('mvV').textContent=fmt(j.mv,0)+' В';
-      $('pW').textContent=fmt((j.mv||0)*curA,0)+' Вт';
-      $('pTermW').textContent=(j.umv!==undefined)?fmt((j.umv/1000)*curA,1)+' Вт':'—';
       var thC=(j.th!==undefined?j.th/10:null);
       $('thC').textContent=thC===null?'—':fmt(thC,1);
       var thp=(j.thp!==undefined?j.thp/10:0);
@@ -582,14 +576,6 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
       <div class="row"><span>RMS тока</span><b id="rmsA">—</b></div>
       <div class="row"><span>заполнение ШИМ</span><b id="duty">—</b></div>
       <div class="bar"><i id="dBar"></i></div>
-      <div class="row"><span>напряжение: формула</span><b id="mv">—</b></div>
-      <div class="row"><span>напряжение: датчик</span><b id="umvV">—</b></div>
-      <div class="row"><span>расхождение</span><b id="uDif">—</b></div>
-      <div class="row"><span>вес датчика</span><b id="uW">—</b></div>
-      <div class="row"><span>разброс датчика</span><b id="uDiag">—</b></div>
-      <div class="row"><span>источник U для модели</span><b id="uSrc">—</b></div>
-      <div class="row"><span>P расчётная (mv × Iср)</span><b id="pwr">—</b></div>
-      <div class="row"><span>P оценка (umv × Iср)</span><b id="pwrTerm">—</b></div>
     </div>
 
     <div class="card">
@@ -599,23 +585,6 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
       <div class="row"><span>до 150 °C</span><b id="thPct">—</b></div>
       <div class="row"><span>R обмотки</span><b id="thR">—</b></div>
       <div class="row"><span>потери I²R</span><b id="thP">—</b></div>
-    </div>
-
-    <div class="card">
-      <h2>Калибровка (окно 1 с)</h2>
-      <div class="row"><span>U среднее</span><b id="uav">—</b></div>
-      <div class="row"><span>I среднее</span><b id="iav">—</b></div>
-      <div class="row"><span>обороты средние</span><b id="wav">—</b></div>
-      <div class="row"><span>оценка по модели</span><b id="west">—</b></div>
-      <div class="row"><span>разница с датчиком</span><b id="werr">—</b></div>
-      <div class="row"><span>поправка модели</span><b id="ksc">—</b></div>
-      <div class="row"><span>источник скорости</span><b id="spv">—</b></div>
-      <div class="btns" style="grid-template-columns:1fr 1fr 1fr;margin:4px 0 0">
-        <button data-cmd="SP0">Датчик</button>
-        <button data-cmd="SP1">Модель</button>
-        <button data-cmd="SP2">Авто</button>
-      </div>
-      <div class="row"><span>точка</span><b id="stv">—</b></div>
     </div>
 
     <div class="card">
@@ -808,7 +777,6 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
         <label class="f">RD<input type="number" id="rd" min="1" max="100" step="1"></label>
       </div>
       <div class="form" style="grid-template-columns:1fr 1fr">
-        <label class="f">UV, В<input type="number" id="uv" min="100" max="300" step="1"></label>
         <label class="f">P, мс<input type="number" id="pz" min="100" max="30000" step="100" placeholder="3000"></label>
       </div>
       <ul class="legend">
@@ -934,7 +902,6 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
           <button data-series="rpm">Обороты</button>
           <button data-series="cur">Ток</button>
           <button data-series="both">Оба</button>
-          <button data-series="volt">Напряжение</button>
           <button data-series="all">Все</button>
         </div>
         <button id="pauseBtn">Пауза</button>
@@ -948,10 +915,6 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
       <div id="wrapCur" class="chart">
         <div class="charthead"><span>Ток, А</span><b id="curNow">—</b></div>
         <canvas id="chCur"></canvas>
-      </div>
-      <div id="wrapVolt" class="chart hide">
-        <div class="charthead"><span>Напряжение, В</span><b id="voltNow">—</b></div>
-        <canvas id="chVolt"></canvas>
       </div>
       <div id="chartInfo"></div>
       <div id="log"></div>
@@ -1200,7 +1163,7 @@ async function poll(){
     }
     st=j; render(j);
     if(window.modFreeze) window.modFreeze(j.on);
-    if($('modInd')) $('modInd').textContent='west '+modFmt(j.west,0)+' · wsv '+modFmt(j.wsv,0)+' · uf '+modFmt(j.uf,1)+' · ifs '+modFmt(j.ifs,0)+' · nrw '+modFmt(j.nrw,0)+' · sint '+modFmt(j.sint,0);
+    if($('modInd')) $('modInd').textContent='состояние интегратора '+modFmt(j.sint,0)+' · ограничение тока '+modFmt(j.cls/icnt(),2)+' А';
     /* Авто-запрос CG при первом кадре убран: команды CG в SP0 нет. */
     if($('calSt')&&j.cal!==undefined){ $('calSt').textContent='калибровка: '+j.cal+' · точка '+(j.calpt!==undefined?j.calpt:'—')+' · цель '+(j.cali!==undefined?j.cali:'—')+' мА'+(j.calpass?' · PASS':'')+' · ток '+(j.cur!==undefined?(j.cur/icnt()).toFixed(2):'—')+' А'+(j.calwhy?' · why '+j.calwhy:'')+(j.sok?' · AS сохранено':''); }
     if(csvOn && csvRows.length<20000){
@@ -1208,7 +1171,7 @@ async function poll(){
       /* В каждой строке не только данные, но и действующие настройки:
          по ним видно, при каких фильтрах и порогах шла запись. */
 csvRows.push([(Date.now()/1000).toFixed(2), j.rpm, j.rpm_set,
-(j.renc!==undefined?j.renc:''), (j.eq!==undefined?j.eq:''),
+(j.renc!==undefined?j.renc:''),
 (j.cur/ic0).toFixed(3), (j.rms/ic0).toFixed(3),
         (j.duty/10).toFixed(1), j.trip,
         (j.iref/ic0).toFixed(3), (j.cl/ic0).toFixed(2),
@@ -1222,7 +1185,7 @@ csvRows.push([(Date.now()/1000).toFixed(2), j.rpm, j.rpm_set,
         (j.cls/ic0).toFixed(2), (j.cn/ic0).toFixed(2),
         j.tcap, j.tband, j.tdz, j.trate,
         (j.timax/ic0).toFixed(2), (j.tfloor/ic0).toFixed(2), j.thold,
-        j.kp, j.ki, j.kd, (j.tqp!==undefined?j.tqp:''), lastUp, (j.on_sw!==undefined?j.on_sw:''), (j.tg!==undefined?j.tg:''), (j.rmp!==undefined?j.rmp:''), (j.rs!==undefined?j.rs:''), (j.rn!==undefined?j.rn:''), (j.ht!==undefined?j.ht:''), (j.soft!==undefined?j.soft:''), (j.ecnt!==undefined?j.ecnt:''), csvq(j.mfw||''), (j.swant!==undefined?(j.swant/ic0).toFixed(3):''), (j.sint!==undefined?j.sint:''), (j.wp!==undefined?(j.wp/ic0).toFixed(3):''), (j.ff!==undefined?(j.ff/ic0).toFixed(3):''), (j.tfr!==undefined?j.tfr:''), (j.uok!==undefined?j.uok:''), (j.ubs!==undefined?j.ubs:''), (j.wtx!==undefined?j.wtx:''), (j.wdr!==undefined?j.wdr:''), (j.nc!==undefined?j.nc:''), (j.nt!==undefined?j.nt:''), (j.nm!==undefined?j.nm:''), csvq(j.kl||''), csvq(lastCl)].join(',')+'\n');
+        j.kp, j.ki, j.kd, (j.tqp!==undefined?j.tqp:''), lastUp, (j.on_sw!==undefined?j.on_sw:''), (j.tg!==undefined?j.tg:''), (j.rmp!==undefined?j.rmp:''), (j.rs!==undefined?j.rs:''), (j.rn!==undefined?j.rn:''), (j.ht!==undefined?j.ht:''), (j.soft!==undefined?j.soft:''), (j.ecnt!==undefined?j.ecnt:''), csvq(j.mfw||''), (j.swant!==undefined?(j.swant/ic0).toFixed(3):''), (j.sint!==undefined?j.sint:''), (j.wp!==undefined?(j.wp/ic0).toFixed(3):''), (j.ff!==undefined?(j.ff/ic0).toFixed(3):''), (j.tfr!==undefined?j.tfr:''), (j.uok!==undefined?j.uok:''), (j.ubs!==undefined?j.ubs:''), (j.wtx!==undefined?j.wtx:''), (j.wdr!==undefined?j.wdr:''), (j.tfo!==undefined?j.tfo:''), (j.won!==undefined?j.won:''), (j.wrx!==undefined?j.wrx:''), (j.nc!==undefined?j.nc:''), (j.nt!==undefined?j.nt:''), (j.nm!==undefined?j.nm:''), csvq(j.kl||''), csvq(lastCl)].join(',')+'\n');
     }
     if(h==='ok'){ link(true,'STM32: онлайн'); dim(false); pushHist(j); }
     else { link(false,'STM32: молчит '+Math.round(age/1000)+' с'); dim(true); }
@@ -1274,40 +1237,6 @@ function render(j){
      шкала остаётся от PWM_MAX, как было. */
   var dlm=(j.dl!==undefined?j.dl:0);
   bar('dBar', dlm>0 ? (j.duty/(dlm*10)*100) : (j.duty/9));
-  $('mv').textContent=j.mv+' В';
-  /* Оба напряжения в ОДНОЙ шкале: ucv — формула, usv — датчик, уже умноженный
-     на UK в прошивке (дВ). Сырое umv (делитель 167.4) для сравнения не
-     годится: оно в 1.48 раза меньше и давало «расхождение 40 %» на ровном
-     месте. Ниже 4–5 % скважности датчик проваливается — это видно по строке.
-     «Вес датчика» — сколько его подмешано к формуле в режиме UO0. */
-  var uLive=(Number(j.uok2)===1), uTrust=(Number(j.uval)===1);
-  if(j.usv!==undefined && j.ucv!==undefined){
-    var uS=j.usv/10, uF=j.ucv/10, dU=uS-uF;
-    $('umvV').textContent=uS.toFixed(1)+' В · '+(uLive?'жив':'НЕТ');
-    $('umvV').className=uLive?'':'v-warn';
-    $('uDif').textContent=(uLive && uF>0.5)
-      ? ((dU>=0?'+':'')+dU.toFixed(1)+' В · '+(dU*100/uF).toFixed(0)+' %')
-      : '—';
-  } else if(j.umv!==undefined){
-    var uS=j.umv/1000, uF=(j.mv||0), dU=uF-uS;
-    $('umvV').textContent=uS.toFixed(1)+' В · '+(j.uok2?'жив':'НЕТ');
-    $('umvV').className=j.uok2?'':'v-warn';
-    $('uDif').textContent=(uS>0.5)
-      ? ((dU>=0?'+':'')+dU.toFixed(1)+' В · '+(dU*100/uS).toFixed(0)+' %')
-      : '—';
-  }
-  /* Вес показываем всегда, независимо от наличия той или иной шкалы. */
-  $('uW').textContent=(j.wsv!==undefined ? ((j.wsv/10).toFixed(0)+' % · '+(uTrust?'UO0':'UO1')) : '—');
-  $('uDiag').textContent=(j.ud&&j.ud[1]!==undefined)?((j.ud[1]*0.135).toFixed(1)+' В · синф. '+(j.ud[3]*0.135).toFixed(1)+' В · скачков '+(j.ud[4]||0)+'/'+(j.ud[5]||0)):'—';
-  setTxt('uSrc', j.uval?'датчик (UK)':'формула (duty·UV)',
-         j.uval?'v-ok':'v-warn');
-  /* mv — расчёт по duty (не измерение); umv — сглаженное среднее с датчика.
-     Это оценки по средним, а не активная мощность P_act = mean(u·i). */
-  var pwr=j.mv*amp;
-  $('pwr').textContent=(pwr>=100?Math.round(pwr):pwr.toFixed(1))+' Вт';
-  var pTerm=(j.umv!==undefined)?(j.umv/1000)*amp:null;
-  $('pwrTerm').textContent=pTerm===null?'—':
-    ((pTerm>=100?Math.round(pTerm):pTerm.toFixed(1))+' Вт · оценка');
   if(j.th!==undefined){
     var tC=j.th/10;
     $('thC').textContent=tC.toFixed(1);
@@ -1320,24 +1249,6 @@ function render(j){
   }
   $('rpmNow').textContent=j.rpm+' об/мин';
   $('curNow').textContent=amp.toFixed(2)+' А';
-  if($('voltNow')) $('voltNow').textContent=(j.usv!==undefined?(j.usv/10).toFixed(1)+' В':'—');
-
-  /* Калибровочное окно прошивки: средние за 1 с и признак того, что режим
-     установился. Нужно для снятия точек U/I/обороты при подгонке модели. */
-  if(j.uav!==undefined){
-    $('uav').textContent=j.uav+' В';
-    $('iav').textContent=(j.iav/ic).toFixed(2)+' А';
-    $('wav').textContent=j.wav+' об/мин';
-    if(j.west!==undefined){
-      $('west').textContent=j.west+' об/мин';
-      var dw=j.west-j.rpm;
-      setTxt('werr', (dw>0?'+':'')+Math.round(dw)+' об/мин', Math.abs(dw)<250?'v-ok':'v-warn');
-      if(j.ksc!==undefined) $('ksc').textContent=(j.ksc/1000).toFixed(3);
-      if(j.sp!==undefined) $('spv').textContent=(j.sps===2?'авто: ':'')+(j.sp?'модель':'датчик');
-    }
-    setTxt('stv', j.st?'установилось':'переходный', j.st?'v-ok':'v-warn');
-  }
-
   lastOn=!!j.on;
   setTxt('sOn',(j.on?'ВКЛ':'ВЫКЛ')+' · '+(ON_SW[j.on_sw]||'—'), j.on?'v-ok':'v-bad');
   if(j.ad!==undefined) setTxt('sAd',(j.ad/1000).toFixed(1)+' с');
@@ -1414,7 +1325,7 @@ function render(j){
 
   setVal('kp',j.kpu); setVal('ki',j.kiu); setVal('kd',j.kdu);
   $('pidEff').textContent=j.kp+' / '+j.ki+' / '+j.kd;
-  setVal('ss',j.ss); setVal('ru',j.ru); setVal('rd',j.rd); setVal('uv',j.uv);
+  setVal('ss',j.ss); setVal('ru',j.ru); setVal('rd',j.rd);
   setVal('fr',j.fr); setVal('fd',j.fd); setVal('sl',j.sl);
   setVal('cp',j.cikp); setVal('ci',j.ciki); setVal('bt',j.bt);
   setVal('clv',(j.cls/ic).toFixed(2)); setVal('cnv',(j.cn/ic).toFixed(2));
@@ -1426,8 +1337,7 @@ function render(j){
 function pushHist(j){
   if($('grRun').checked && !lastOn) return;
   var ic=icnt(), now=Date.now();
-  hist.push({t:now, r:j.rpm, rs:j.rpm_set, a:j.cur/ic, rms:j.rms/ic,
-                uv:(j.usv!==undefined?j.usv/10:null), vc:(j.ucv!==undefined?j.ucv/10:null)});
+  hist.push({t:now, r:j.rpm, rs:j.rpm_set, a:j.cur/ic, rms:j.rms/ic});
   while(hist.length && now-hist[0].t>WIN_MS) hist.shift();
   if(!paused && now-chartT>250){ chartT=now; drawAll(); }
 }
@@ -1436,10 +1346,8 @@ function seriesSet(s){
   series=s;
   try{ localStorage.setItem('chartSeries',s); }catch(e){}
   var wr=$('wrapRpm'), wc=$('wrapCur');
-  if(wr) wr.classList.toggle('hide', s==='cur' || s==='volt');
-  if(wc) wc.classList.toggle('hide', s==='rpm' || s==='volt');
-  var wv=$('wrapVolt');
-  if(wv) wv.classList.toggle('hide', !(s==='volt' || s==='all'));
+  if(wr) wr.classList.toggle('hide', s==='cur');
+  if(wc) wc.classList.toggle('hide', s==='rpm');
   var b=document.querySelectorAll('[data-series]');
   for(var i=0;i<b.length;i++) b[i].classList.toggle('on', b[i].dataset.series===s);
   drawAll();
@@ -1455,13 +1363,12 @@ function setPause(p){
 
 function drawAll(){
   if($('grRun') && $('grRun').checked && !lastOn){
-    var cs=['chRpm','chCur','chVolt'];
+    var cs=['chRpm','chCur'];
     for(var i=0;i<cs.length;i++){ var c=$(''+cs[i]); if(c){ var g=c.getContext('2d'); g.clearRect(0,0,c.width,c.height); } }
     return;
   }
-  if(series!=='cur' && series!=='volt') drawChart('chRpm','r','rs','#39d3a4','rgba(57,211,164,.55)','об/мин',0,100);
-  if(series!=='rpm' && series!=='volt') drawChart('chCur','a',null,'#f2b73c','rgba(242,183,60,.55)','А',2,0.1);
-  if(series==='volt' || series==='all') drawChart('chVolt','uv','vc','#7aa7ff','rgba(122,167,255,.55)','В',1,10);
+  if(series!=='cur') drawChart('chRpm','r','rs','#39d3a4','rgba(57,211,164,.55)','об/мин',0,100);
+  if(series!=='rpm') drawChart('chCur','a',null,'#f2b73c','rgba(242,183,60,.55)','А',2,0.1);
 }
 
 function drawChart(id,k1,k2,col,colDash,unit,dec,minMax){
@@ -1703,7 +1610,7 @@ $('csvBtn').onclick=function(){
   }
   csvOn=false;
   $('csvBtn').textContent='Записать CSV'; $('csvBtn').classList.remove('on');
-  var head='t,rpm,rpm_set,renc,eq,cur_a,rms_a,duty_pct,trip,iref_a,cl_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,kpm,kdm,bk,bki,bkd,cikp,ciki,th,rr,pl,thp,thf,tht,thi,eg,eok,ew,eper,eage,emed,eglt,egls,eglw,egla,ereason,esp,eduty,ovr,fr,fd,sl,ss,ru,rd,bt,cls_a,cn_a,tcap,tband,tdz,trate,timax_a,tfloor_a,thold,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,soft,ecnt,mfw,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,nc,nt,nm,kl,cmd\n';
+  var head='t,rpm,rpm_set,renc,cur_a,rms_a,duty_pct,trip,iref_a,cl_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,kpm,kdm,bk,bki,bkd,cikp,ciki,th,rr,pl,thp,thf,tht,thi,eg,eok,ew,eper,eage,emed,eglt,egls,eglw,egla,ereason,esp,eduty,ovr,fr,fd,sl,ss,ru,rd,bt,cls_a,cn_a,tcap,tband,tdz,trate,timax_a,tfloor_a,thold,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,soft,ecnt,mfw,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,tfo,won,wrx,nc,nt,nm,kl,cmd\n';
   var blob=new Blob([head+csvRows.join('')],{type:'text/csv;charset=utf-8'});
   var a=document.createElement('a');
   a.href=URL.createObjectURL(blob);
@@ -1726,7 +1633,7 @@ $('fastBtn').onclick=function(){
 };
 $('smoothGo').onclick=function(){
   var L=[], v, i;
-  var m=[['ss','SS','ss'],['ru','RU','ru'],['rd','RD','rd'],['uv','UV','uv']];
+  var m=[['ss','SS','ss'],['ru','RU','ru'],['rd','RD','rd']];
   for(i=0;i<m.length;i++){
     v=parseInt($(m[i][0]).value,10);
     if(!isNaN(v)) L.push({c:m[i][1]+v, want:v, get:gf(m[i][2])});
@@ -2127,41 +2034,10 @@ static bool cmdAllowed(const String &c)
   for (size_t i = 0; i < n; i++)
     if (s[i] < 0x21 || s[i] > 0x7e) return false;   /* без пробелов и управляющих */
 
-  /* ML<11 чисел через запятую>: пары (ток, kФ) + R, мОм. Строка длинная,
-     поэтому разбираем её до общей проверки цифр. */
-  if (n > 2 && s[0] == 'M' && s[1] == 'L')
-  {
-    size_t cnt = 0, len = 0;
-    for (size_t i = 2; i <= n; i++)
-    {
-      if (i == n || s[i] == ',')
-      {
-        if (len == 0 || len > 7) return false;
-        for (size_t k = i - len; k < i; k++)
-          if (s[k] < '0' || s[k] > '9') return false;
-        cnt++; len = 0;
-      }
-      else { len++; if (len > 7) return false; }
-    }
-    return cnt == 11;
-  }
-
   if (n == 1)
     return (s[0] == 'j' || s[0] == 'o' || s[0] == 'a' || s[0] == 'm' ||
             s[0] == 'r' || s[0] == 's' || s[0] == 'w' ||
             (s[0] >= '0' && s[0] <= '3'));
-
-  /* HS<index>,<value> — одна запятая и только цифры. */
-  if (n > 3 && s[0] == 'H' && s[1] == 'S')
-  {
-    size_t comma = 0;
-    for (size_t i = 2; i < n; i++)
-      if (s[i] == ',') { comma = i; break; }
-    if (comma == 0 || comma == 2 || comma == n - 1) return false;
-    for (size_t i = 2; i < n; i++)
-      if (i != comma && (s[i] < '0' || s[i] > '9')) return false;
-    return true;
-  }
 
   static const char *WORD[] = { "ON", "OF", "HB", "RP", "PG", "RS", "ZD", "ZR", "ZP", "CF", "EL", "FT" };
   for (size_t i = 0; i < sizeof(WORD) / sizeof(WORD[0]); i++)
@@ -2324,88 +2200,6 @@ static void keepAlive()
  *  HTTP
  * ========================================================================== */
 
-static const char PAGE_CAL[] PROGMEM = R"HTML(<!DOCTYPE html>
-<html lang="ru"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Автонастройка</title>
-<style>
-:root{--bg:#10151c;--fg:#e8eef6;--dim:#7d8aa0;--ok:#22c55e;--bad:#ef4444;--pri:#2563eb}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--fg);font:20px/1.3 system-ui,Segoe UI,Roboto,sans-serif;padding:12px}
-h1{font-size:22px;margin:4px 0 12px;color:var(--dim);letter-spacing:2px}
-.big{font-size:72px;font-weight:700;line-height:1}
-.big .t{color:var(--dim);font-size:44px}
-.sub{font-size:24px;color:var(--dim);margin:6px 0 14px}
-.row{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
-button{flex:1 1 auto;min-width:96px;padding:14px 10px;font-size:20px;border-radius:12px;border:1px solid #2a3444;background:#1a2230;color:var(--fg);font-weight:600}
-button.green{background:var(--ok);color:#06210f;border-color:var(--ok)}
-button.red{background:var(--bad);color:#2a0505;border-color:var(--bad)}
-button.pri{background:var(--pri);color:#fff;border-color:var(--pri)}
-#msg{font-size:22px;min-height:26px;color:var(--dim)}
-pre{white-space:pre-wrap;word-break:break-all;font-size:13px;color:var(--dim);background:#0b0f15;padding:8px;border-radius:8px;max-height:160px;overflow:auto}
-input,select{flex:1 1 100%;padding:12px 10px;font-size:17px;border-radius:12px;border:1px solid #2a3444;background:#0b0f15;color:var(--fg)}
-</style></head><body>
-<h1>АВТОНАСТРОЙКА</h1>
-<div class="big"><span id="cur">—</span> <span class="t">/</span> <span id="tgt">—</span> <span class="t">А</span></div>
-<div class="sub"><span id="st">ВЫКЛ</span> · точка <span id="pt">—</span> · цель <span id="tgtma">—</span> мА · <span id="why"></span> <span id="pass"></span> <span id="sok"></span> · trip <span id="trip">0</span></div>
-<div class="sub">напряжение <b id="umv">—</b> В · uraw <span id="uraw">—</span> · датчик <span id="uok2">—</span> · доверие <span id="uval">—</span> · T <span id="th">—</span> °C · до 150 °C <span id="thp">—</span> %</div>
-<div class="row">
-<button data-c="UL1">РАЗБЛОК</button><button data-c="ON" class="pri">ПУСК</button><button data-c="OF" class="red">СТОП</button>
-</div>
-<div class="row"><button data-c="TQ0">ТЯГА ВЫКЛ</button><button data-c="SP0">ЭНКОДЕР</button><button data-c="RS">СБРОС RS</button></div>
-<div class="row"><button id="uz" class="pri">UZ НОЛЬ</button><button id="us">US ШКАЛА</button></div>
-<div class="sub" style="margin-top:14px">МОДЕЛЬ SP1 — токи, kФ, R (мОм)</div>
-<div class="row"><button id="mget">MD СКАЧАТЬ</button><button id="mset" class="green">ML ЗАПИСАТЬ</button><button id="mclr" class="red">MX СТЕРЕТЬ</button></div>
-<div class="row"><input id="min" placeholder="600,9385,900,14278,1200,19630,1500,23764,1800,28431,6000"></div>
-<div class="row"><select id="msel"></select><button id="msave">СОХРАНИТЬ</button><button id="mdel">УДАЛИТЬ</button></div>
-<div id="mm" class="sub"></div>
-<div class="sub">задано <span id="set">0</span> об/мин · факт <span id="rpm">0</span></div>
-<div class="row">
-<button data-rv="800">800</button><button data-rv="1000">1000</button><button data-rv="1500">1500</button><button data-rv="2000">2000</button><button data-rv="3000">3000</button><button data-rv="6000">6000</button>
-</div>
-<div class="row"><button id="at" class="green">СТАРТ AT</button><button id="ax" class="red">СТОП AX</button></div>
-<div class="row"><button id="ar">ОТЧЁТ AR</button><button id="as" class="pri">СОХРАНИТЬ AS</button></div>
-<div id="msg"></div>
-<div class="row"><button id="log">ЗАПИСЬ CSV</button><button id="dl">СКАЧАТЬ</button></div>
-<pre id="rep">—</pre>
-<script>
-var IC=834, st=null, rows=[], logOn=false;
-function $(id){return document.getElementById(id)}
-function fmt(v,d){return (v===undefined||v===null||isNaN(v))?'—':Number(v).toFixed(d)}
-var ST={0:'ВЫКЛ',1:'ПРОВЕРКА',2:'ЖДУ ТОК',3:'СБОР',4:'РАСЧЁТ',5:'КОНТРОЛЬ',6:'ГОТОВО',7:'ОШИБКА'};
-var WHY={1:'авария',2:'режим',3:'таймаут',4:'расчёт',5:'контроль',6:'старт',7:'не режим 0',8:'смена защит',9:'защиты выкл',10:'смена CL/UV'};
-async function cmd(c){try{var r=await fetch('/api/cmd?c='+encodeURIComponent(c),{cache:'no-store'});return r.ok;}catch(e){return false;}}
-var bs=document.querySelectorAll('button[data-c]');
-for(var i=0;i<bs.length;i++){bs[i].onclick=function(){cmd(this.getAttribute('data-c'))}}
-var br=document.querySelectorAll('button[data-rv]');
-for(var k=0;k<br.length;k++){br[k].onclick=function(){cmd('RV'+this.getAttribute('data-rv'))}}
-$('at').onclick=async function(){ $('msg').textContent='AT…'; var ok=await cmd('AT'); $('msg').textContent=ok?'AT отправлен':'AT: нет связи'; };
-$('ax').onclick=async function(){ await cmd('AX'); $('msg').textContent='AX отправлен'; };
-$('ar').onclick=async function(){ $('msg').textContent='AR…'; if(!(await cmd('AR'))){$('msg').textContent='AR: нет связи';return;} var t0=Date.now(); while(Date.now()-t0<3000){ await new Promise(function(r){setTimeout(r,150)}); try{ var rc=await fetch('/api/cal',{cache:'no-store'}); var ag=Number(rc.headers.get('X-Cal-Age')); var tx=await rc.text(); if(rc.ok && tx!=='{}' && tx.length>2 && Number.isFinite(ag) && ag<=3000){ $('rep').textContent=tx; $('msg').textContent='отчёт получен'; return; } }catch(e){} } $('msg').textContent='нет свежего отчёта'; };
-$('as').onclick=async function(){ if(st && st.on){ $('msg').textContent='AS: сначала остановите мотор'; return; } await cmd('AS'); $('msg').textContent='AS отправлен, ждём…'; setTimeout(function(){ $('msg').textContent=(st&&st.sok)?'AS: сохранено во FLASH':'AS: не сохранилось'; },1500); };
-$('uz').onclick=async function(){ var ok=await cmd('UZ'); $('msg').textContent=ok?'UZ отправлен — проверьте, что на входе 0 В':'UZ: нет связи'; };
-$('us').onclick=async function(){ var v=prompt('Фактическое напряжение на входе по мультиметру, мВ','60300'); if(!v) return; var d=String(v).replace(/\D/g,''); if(!d){ $('msg').textContent='US: нужно число в мВ'; return; } var ok=await cmd('US'+d); $('msg').textContent=ok?('US'+d+' отправлен — сверьте umv'):'US: нет связи'; };
-/* --- модель: MD скачать / ML записать / MX стереть; имена — в localStorage --- */
-function mkey(){return 'sp1_models_v1'}
-function mload(){try{return JSON.parse(localStorage.getItem(mkey())||'{}')||{}}catch(e){return {}}}
-function msave(o){localStorage.setItem(mkey(),JSON.stringify(o));mselFill()}
-function mselFill(){var o=mload(),s=$('msel'),cur=s.value;s.innerHTML='';var ks=Object.keys(o);for(var i=0;i<ks.length;i++){var op=document.createElement('option');op.value=ks[i];op.textContent=ks[i];s.appendChild(op);}if(cur&&o[cur]!==undefined)s.value=cur;if(ks.length&&!s.value)s.value=ks[0];}
-function mdl(){return String($('min').value||'').replace(/\s+/g,'')}
-function fresh(){var t0=Date.now();return new Promise(function(res){var iv=setInterval(async function(){try{var rc=await fetch('/api/cal',{cache:'no-store'});var ag=Number(rc.headers.get('X-Cal-Age'));var tx=await rc.text();if(rc.ok&&tx!=='{}'&&tx.length>2&&Number.isFinite(ag)&&ag<=3000){clearInterval(iv);var j=null;try{j=JSON.parse(tx)}catch(e){}res(j&&j.cal?j.cal:null);return;}}catch(e){} if(Date.now()-t0>3000){clearInterval(iv);res(null);}},150);});}
-$('mget').onclick=async function(){ $('mm').textContent='MD…'; if(!(await cmd('MD'))){$('mm').textContent='MD: нет связи';return;} var c=await fresh(); if(!c||c.mdl===undefined){$('mm').textContent='нет отчёта с моделью';return;} $('min').value=c.mdl; $('mm').textContent='модель получена: '+c.mdl; };
-$('mset').onclick=async function(){ if(st && st.on){ $('mm').textContent='ML: сначала остановите мотор'; return; } if(!confirm('Записать модель в STM и во Flash?'))return; var m=mdl(); if(!/^\d+(,\d+){10}$/.test(m)){$('mm').textContent='нужно 11 чисел через запятую: 5×(ток,kФ) и R';return;} if(!(await cmd('ML'+m))){$('mm').textContent='ML: нет связи';return;} await new Promise(function(r){setTimeout(r,350)}); $('mm').textContent='ML отправлен, проверяю…'; if(!(await cmd('MD'))){$('mm').textContent='ML отправлен (MD не ответил)';return;} var c=await fresh(); if(!c||c.mdl===undefined){$('mm').textContent='ML отправлен, отчёт не пришёл';return;} $('min').value=c.mdl; $('mm').textContent=((c.mdl===m)?'модель записана и сохранена':'модель в FLASH другая: '+c.mdl)+(c.mr?' · отказов '+c.mr:''); };
-$('mclr').onclick=async function(){ if(st && st.on){ $('mm').textContent='MX: сначала остановите мотор'; return; } if(!confirm('Стереть модель и вернуть заводскую таблицу 370 Вт?'))return; if(!(await cmd('MX'))){$('mm').textContent='MX: нет связи';return;} await new Promise(function(r){setTimeout(r,350)}); $('mm').textContent='стёрто; заводская модель в RAM'; await cmd('MD'); var c=await fresh(); if(c&&c.mdl!==undefined){$('min').value=c.mdl; $('mm').textContent='заводская: '+c.mdl+(c.mr?' · отказов '+c.mr:'');} };
-$('msel').onchange=function(){var o=mload();if(o[this.value]!==undefined)$('min').value=o[this.value];};
-$('msave').onclick=function(){ var m=mdl(); if(!/^\d+(,\d+){10}$/.test(m)){$('mm').textContent='сохранять нечего: формат неверен';return;} var n=prompt('Имя модели','370 Вт'); if(!n)return; var o=mload(); o[n]=m; msave(o); $('msel').value=n; $('mm').textContent='сохранено в браузере: '+n; };
-$('mdel').onclick=function(){ var n=$('msel').value; if(!n)return; if(!confirm('Удалить модель «'+n+'» из браузера?'))return; var o=mload(); delete o[n]; msave(o); $('mm').textContent='удалено: '+n; };
-mselFill();
-$('log').onclick=function(){ logOn=!logOn; this.textContent=logOn?'СТОП ЗАПИСИ':'ЗАПИСЬ CSV'; $('msg').textContent=logOn?'запись начата':'запись остановлена'; };
-$('dl').onclick=function(){ var head='t,rpm,cur_a,target_a,cal,pt,pass,why,sok,trip,umv_mv,uraw,uok2,uval\n'; var blob=new Blob([head+rows.join('\n')+'\n'],{type:'text/csv;charset=utf-8'}); var a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download='cal-'+new Date().toISOString().slice(0,19).replace(/[:T]/g,'-')+'.csv'; a.click(); };
-async function tick(){ try{ var r=await fetch('/api/data',{cache:'no-store'}); var j=await r.json(); if(j && j.rpm!==undefined){ st=j; var I=(j.cur||0)/IC, T=(j.cali||0)/1000; $('cur').textContent=fmt(I,2); $('tgt').textContent=fmt(T,2); $('tgtma').textContent=(j.cali!==undefined?j.cali:'—'); $('set').textContent=fmt(j.rpm_set,0); $('rpm').textContent=fmt(j.rpm,0); $('st').textContent=ST[j.cal]||j.cal; $('pt').textContent=(j.calpt!==undefined?j.calpt:'—'); $('why').textContent=j.calwhy?('why: '+(WHY[j.calwhy]||j.calwhy)):''; $('pass').textContent=j.calpass?'PASS':''; $('sok').textContent=j.sok?'FLASH OK':''; $('trip').textContent=j.trip||0; $('umv').textContent=(j.umv===undefined?'—':(j.umv/1000).toFixed(2)); $('uraw').textContent=(j.uraw===undefined?'—':j.uraw); $('uok2').textContent=(j.uok2===undefined?'—':(j.uok2?'ОК':'НЕТ')); $('uval').textContent=(j.uval===undefined?'—':(j.uval?'ДА':'НЕТ')); $('th').textContent=(j.th===undefined?'—':(j.th/10).toFixed(1)); $('thp').textContent=(j.thp===undefined?'—':(j.thp/10).toFixed(0)); if(logOn && rows.length<20000){ rows.push([(Date.now()/1000).toFixed(2), j.rpm, I.toFixed(3), T.toFixed(3), j.cal, j.calpt, j.calpass, j.calwhy, j.sok, j.trip, j.umv, j.uraw, j.uok2, j.uval].join(',')); } } }catch(e){} setTimeout(tick,200); }
-tick();
-</script>
-</body></html>)HTML";
-
 static void handleRoot()
 {
   web.sendHeader("Cache-Control", "no-store, must-revalidate");
@@ -2417,12 +2211,6 @@ static void handleFull()
 {
   web.sendHeader("Cache-Control", "no-store, must-revalidate");
   web.send_P(200, "text/html", PAGE);
-}
-
-static void handleCalPage()
-{
-  web.sendHeader("Cache-Control", "no-store, must-revalidate");
-  web.send_P(200, "text/html", PAGE_CAL);
 }
 
 static void handleData()
@@ -2657,7 +2445,6 @@ void setup()
 
   web.on("/", handleRoot);
   web.on("/full", handleFull);
-  web.on("/cal", handleCalPage);
   web.on("/api/data", handleData);
   web.on("/api/cmd", handleCmd);
   web.on("/api/info", handleInfo);
