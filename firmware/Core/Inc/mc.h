@@ -1,8 +1,9 @@
 /**
   ******************************************************************************
   * @file    mc.h
-  * @brief   Ядро контроллера ДПТ: измерение, каскадное управление, защиты,
-  *          конфигурация во Flash, телеметрия.
+  * @brief   Ядро контроллера ДПТ (облегчённая прошивка, ТОЛЬКО ЭНКОДЕР / SP0):
+  *          измерение, каскадное управление, защиты, конфигурация во Flash,
+  *          телеметрия.
   *
   *  РАСПИНОВКА И ПЕРИФЕРИЯ (итоговая плата):
   *    PA0  ADC1_IN0  датчик тока ACPL-C790 Vout+   \ дифференциальная пара
@@ -18,20 +19,14 @@
   *    PA11/PA12      USB CDC (телеметрия и команды)
   *    TIM2           свободный счётчик 1 МГц -> расширен до 32 бит (мкс)
   *
-  *  ЧТО ИЗМЕНЕНО — АЛГОРИТМ И СТРУКТУРА:
-  *    1. Каскадное управление: внешний контур скорости задаёт УСТАВКУ ТОКА,
-  *       внутренний контур тока задаёт ШИМ. Ограничение момента становится
-  *       обычным клипом уставки тока, режимы 0/1/2/3 больше не дублируют
-  *       логику регулятора.
-  *    2. Обработка половины буфера АЦП (half/full callback) — снята гонка
-  *       DMA с расчётом.
-  *    3. Скорость: M/T-метод + потолок по времени с последнего фронта, с
-  *       затуханием к нулю. Замирание rpm при остановке вала исключено.
-  *    4. Все интеграторы с back-calculation анти-виндапом по фактическому ШИМ.
-  *    5. Защёлки защит с явной причиной, быстрый пик по каждому отсчёту
-  *       АЦП (2.9 мс вместо 40 мс).
-  *    6. Запись Flash вынесена из прерывания USB в главный цикл.
-  *    7. IWDG + сторож контура управления.
+  *  ЧТО УБРАНО ОТНОСИТЕЛЬНО ПОЛНОГО ПРОЕКТА usens:
+  *    - режимы SP1 (модель) и SP2 (автомодель), выбор источника скорости;
+  *    - оценщик/наблюдатель скорости (est_*, Калман, calc_u_dv, est_scale);
+  *    - датчик напряжения AMC1311 и его АЦП-каналы PB0/PB1 (u_*);
+  *    - автомодель/автонастройка (AT/AX/AR/AS/ML/MX, calx_*, CAL2).
+  *  ОСТАВЛЕНО: контур скорости по энкодеру (SP0), контур тока, ШИМ,
+  *    защиты (OC/PEAK/THERMAL/ENC/OVERSPEED/ISENS/ARM/HW/TQ_HOLD/COMM/WDG),
+  *    разомкнутый контур (OL), тяговый режим (TQ), диагностика FT/TD/EL/ZD.
   ******************************************************************************
   */
 
@@ -44,18 +39,15 @@
  *  1. КОНСТАНТЫ ЖЕЛЕЗА
  * ========================================================================== */
 
-#define ADC_CH_N        6u
-/* 42 набора вместо 64 — чтобы период полубуфера остался прежним при
-   шести каналах. АЦП тактируется 12 МГц, преобразование 26 тактов =
-   2.167 мкс; полублок = 21 набор x 6 каналов = 126 преобразований =
-   273 мкс (было 32 x 4 = 128 = 277 мкс). Иначе контур скорости и тока
-   замедлился бы в 1.5 раза при прежней настройке. */
-#define ADC_SETS        42u
+#define ADC_CH_N        4u
+/* 64 набора по 4 канала = 128 преобразований на полублок = 277 мкс.
+   Датчик напряжения AMC1311 (каналы 5,6) удалён — вернулись к 4 каналам. */
+#define ADC_SETS        64u
 #define ADC_BUF_LEN     (ADC_SETS * ADC_CH_N)
 #define ADC_HALF_SETS   (ADC_SETS / 2u)
 #define ADC_FULL        4095
 
-#define BLOCK_DT_US     273u    /* полубуфер: 21 набор x 6 каналов x 26 тактов / 12 МГц */
+#define BLOCK_DT_US     277u    /* полубуфер: 32 набора x 4 канала x 26 тактов / 12 МГц */
 
 #define PWM_ARR         2400u   /* 30 кГц при 72 МГц */
 #define PWM_MAX         900     /* промилле: 90 % максимального заполнения */
@@ -64,10 +56,7 @@
 #define RPM_MAX         6000
 #define RPM_MIN         30      /* было 100 — для намотки нужно ниже */
 
-/* Предел коэффициентов контура СКОРОСТИ (KP/KI/KD и зоны P/I/D).
-   10000 — вдвое выше прежних 5000: на 370 Вт упор в 5000 не давал
-   отработать просадку. Тип int32_t, расчёт через int64_t — запас есть.
-   Контур тока (CP/CI) остаётся на 5000, у него своя шкала. */
+/* Предел коэффициентов контура СКОРОСТИ (KP/KI/KD и зоны P/I/D). */
 #define MC_PID_MAX      10000
 
 /* --- Пересчёт тока. Шунт 0.082 Ом, ACPL-C790 x8.2, Vref 3.3 В, 12 бит.
@@ -77,8 +66,7 @@
 
 /* --- Тепловая оценка обмотки (модель, не датчик) -------------------------
    R(T) = R0·(1 + 0.004·(T − 25)). Потери = I²R + щётки, дальше тепловая
-   модель первого порядка. Константы черновые: после прогона с термопарой
-   их можно уточнить, не меняя код. */
+   модель первого порядка. R обмотки берётся из TH_R0_MOHM (заводской). */
 #define TH_R0_MOHM      6000     /* сопротивление обмотки при 25 °C, мОм */
 #define TH_ALPHA_X1000  4        /* 0.4 %/°C для меди */
 #define TH_T_AMB_C      25       /* температура среды, °C */
@@ -89,7 +77,6 @@
 /* ==========================================================================
  *  ТЯГОВЫЙ РЕЖИМ (управление моментом)
  *  Ток задаётся ручкой PA3 напрямую, контур скорости отключён.
- *  Обороты — свободная величина, их определяет баланс момента и нагрузки.
  * ========================================================================== */
 #define TQ_CAP_DEF      1500u   /* потолок оборотов — низкий по умолчанию */
 #define TQ_BAND_DEF     300u    /* полоса плавного сброса тока до потолка  */
@@ -100,31 +87,23 @@
 
 /* ==========================================================================
  *  2. ТЕМП РАБОТЫ КОНТУРОВ
- *
- *  Один набор из 4 каналов ~8.7 мкс -> половина буфера (32 набора) ~0.28 мс.
  *    - контур тока и защиты      : каждый тик, ~3.6 кГц
- *    - контур скорости           : каждый 16-й тик, ~225 Гц
- *    - рампа уставки и soft-start: строго 40 мс, чтобы смысл команд
- *                                  SS/RU/RD остался прежним
- *    - телеметрия                : 40 мс, как раньше (ПК-софт не трогаем)
+ *    - контур скорости           : каждый speed_loop_div-й тик, ~225 Гц
+ *    - рампа уставки и soft-start: строго 40 мс (SS/RU/RD)
+ *    - телеметрия                : 100 мс
  * ========================================================================== */
 #define SPEED_LOOP_DIV      16u
-/* Настраиваемые фильтры и делитель контура (команды FR/FD/SL):
-   FR<n> — сдвиг фильтра оборотов (1..4), FD<n> — сдвиг фильтра D (1..4),
+/* FR<n> — сдвиг фильтра оборотов (1..4), FD<n> — сдвиг фильтра D (1..4),
    SL<n> — делитель контура скорости (1..32, заводское 16). */
 extern volatile uint32_t rpm_filt_shift;
 extern volatile uint32_t derr_filt_shift;
 extern volatile uint32_t speed_loop_div;
-/* EW<мкс> — целевое окно усреднения периода энкодера (1000..60000).
-   60000 — прежнее поведение (окно ~60 мс, полный оборот на высоких),
-   6000  — один-два периода: минимум задержки измерения оборотов. */
+/* EW<мкс> — целевое окно усреднения периода энкодера (1000..60000). */
 extern volatile uint32_t enc_win_us;
 #define RAMP_PERIOD_US      40000u
-#define TELEM_PERIOD_US    100000u   /* 10 Гц: панели хватает, канал разгружен */
+#define TELEM_PERIOD_US    100000u   /* 10 Гц */
 /* Максимальная длина кадра телеметрии — ОДИН размер для всех буферов:
-   sbuf в mc.c и tx_buf в mc_wifi.c. Кадр реально доходит до ~1200 Б
-   (профиль + 7-значные счётчики), поэтому 1024 не хватало: Wi-Fi молча
-   выбрасывал кадр, и панель писала «STM молчит» (03.12.2026). */
+   sbuf в mc.c и tx_buf в mc_wifi.c. */
 #define TELEM_FRAME_MAX    1440u
 
 /* ==========================================================================
@@ -143,8 +122,7 @@ typedef enum
   TRIP_ARM       = 8,  /* обрыв якоря / щёток           — защёлка */
   TRIP_COMM      = 9,  /* потеря связи при работе от ПК — защёлка */
   TRIP_WDG       = 10, /* был сброс по watchdog         — защёлка */
-  TRIP_HW        = 11, /* TIM1_BKIN: аппаратный срыв по компаратору шунта */
-  TRIP_STALL     = 12  /* SP1: стол не снят попыткой     — защёлка */
+  TRIP_HW        = 11  /* TIM1_BKIN: аппаратный срыв по компаратору шунта */
 } mc_trip_t;
 
 #define OVERLOAD_RETRY_MS   1000u
@@ -164,35 +142,8 @@ typedef enum
  * ========================================================================== */
 
 /* --- задание и измерение --- */
-extern volatile int32_t  mc_rpm_meas;
-extern volatile uint8_t  spd_src;     /* 0 энкодер, 1 модель, 2 авто */
-extern volatile uint8_t  spd_act;     /* что реально работает сейчас */
-void mc_hunt_reset(void);
-extern volatile uint8_t  sp1_hunt_enable;  /* HV1 — автомат восстановления после раскачки */
-#define SP1_HUNT_CFG_N 22u
-enum {
-  SP1_HCFG_MIN_RPM = 0, SP1_HCFG_STABLE_MS, SP1_HCFG_WINDOW_MS,
-  SP1_HCFG_EDGES, SP1_HCFG_PEAK_ERR_RPM, SP1_HCFG_RAMP_DOWN,
-  SP1_HCFG_STOP_MODEL_RPM, SP1_HCFG_STOP_ENC_RPM, SP1_HCFG_STOP_DUTY,
-  SP1_HCFG_STOP_HOLD_MS, SP1_HCFG_STOP_TIMEOUT_MS, SP1_HCFG_FIRST_DELAY_MS,
-  SP1_HCFG_KICK_PCT, SP1_HCFG_KICK_MS, SP1_HCFG_ATTEMPTS,
-  SP1_HCFG_RETRY_PAUSE_MS, SP1_HCFG_RESTART_TIMEOUT_MS,
-  SP1_HCFG_POST_START_MS, SP1_HCFG_RESTART_LIMIT,
-  SP1_HCFG_RESTART_WINDOW_MS, SP1_HCFG_RESTART_I_PCT, SP1_HCFG_HV
-};
-extern volatile uint32_t sp1_hunt_cfg[SP1_HUNT_CFG_N];
-uint8_t mc_hunt_cfg_set(uint8_t index, uint32_t value);
-void mc_hunt_cfg_defaults(void);
-extern volatile uint8_t  mc_hunt_dump_req;
-extern volatile uint8_t  mc_cfg_save_out;
-extern volatile uint32_t mc_cfg_save_crc;
-extern volatile uint16_t mc_model_kp_pm;      /* модельный режим: множители, промилле */
-extern volatile uint16_t mc_model_ki_pm;
-extern volatile uint16_t mc_model_kd_pm;
-extern volatile uint8_t  mc_model_freeze_scale;  /* 1 — est_scale не подстраивать */
-extern volatile uint8_t  mc_model_ripple_off;    /* 1 — ripple не трогает kp/kd */
-extern volatile uint8_t  mc_model_ff_off;        /* 1 — без прямой связи по току */
-extern volatile uint8_t  mc_model_tab_sel;       /* 0 — фабричная таблица, 1 — калиброванная */
+extern volatile int32_t  mc_rpm_meas;   /* обороты контура (энкодер), об/мин */
+extern volatile int32_t  mc_rpm_enc;    /* независимая цепочка энкодера       */
 extern volatile int32_t  mc_rpm_set;
 extern volatile int32_t  mc_i_meas;
 extern volatile int32_t  mc_i_ref;
@@ -207,7 +158,7 @@ extern volatile mc_trip_t mc_trip;
 extern volatile int32_t pid_kp, pid_ki, pid_kd;
 /* ручные коэффициенты — отдельно от действующих pid_kp/ki/kd */
 extern volatile int32_t kp_user, ki_user, kd_user;
-/* --- коэффициенты контура тока (промилле) — НОВОЕ, команды CP/CI --- */
+/* --- коэффициенты контура тока (промилле) — команды CP/CI --- */
 extern volatile int32_t ci_kp, ci_ki;
 
 /* --- нелинейный CP контура тока: команды NC, NT, NM --- */
@@ -223,31 +174,13 @@ extern int32_t zone_ki[ZONES_N];
 extern int32_t zone_kd[ZONES_N];
 extern volatile uint8_t mc_zone_dump_req;
 void mc_zones_default(void);
-/* --- Датчик напряжения AMC1311 (PB0/PB1) --- */
-extern volatile int32_t mc_u_raw;
-extern volatile int32_t mc_u_dv;
-extern volatile uint8_t mc_u_ok;   /* датчик жив и в диапазоне (для телеметрии) */
-extern volatile uint8_t mc_u_force_calc; /* 1 — модель на расчёте (UO1), 0 — датчик (UO0) */
-extern volatile uint32_t u_scale_pm;     /* UK: перевод измеренных вольт в шкалу модели, промилле */
-extern volatile int32_t  u_hi_dv;        /* UH: потолок по измеренному U, дВ (0 — выкл.) */
-extern volatile uint16_t est_tau_u_ms;   /* EU: постоянная времени фильтра U, мс (только RAM) */
-extern volatile uint16_t est_tau_i_ms;   /* EI: постоянная времени фильтра I, мс (только RAM) */
-extern volatile float    mc_w_sensor;    /* вес датчика в слиянии, 0…1 (диагностика) */
-extern volatile uint8_t  mc_fast_dump_req; /* FT: выдать быстрый след срыва */
-extern volatile uint8_t  mc_cfg_dump_req;  /* CF: выдать текущие параметры модели */
-extern volatile uint8_t  mc_coast_fast;    /* ED: 1 — быстрое забывание оценки на выбеге (0.7 с), 0 — 2 с */
+void mc_zones_work(void);
+void mc_zones_fix(void);
+
+/* --- Тепловая оценка обмотки --- */
 extern volatile int32_t mc_temp_x10;  /* оценка температуры обмотки, 0.1 °C */
 extern volatile int32_t mc_r_mohm;    /* оценка сопротивления обмотки, мОм */
 extern volatile int32_t mc_p_loss;    /* мощность потерь в обмотке, Вт */
-
-/* Модель SP1 как текст: точки (ток, kФ) + R. MC_MODEL_NPTS пар (i,k). */
-#define MC_MODEL_NPTS   5u
-uint8_t mc_model_set(const uint16_t *i_ma, const int32_t *k_uv, uint32_t r_mohm);
-void    mc_model_erase(void);
-void mc_u_zero(void);
-void mc_u_span(int32_t millivolts);
-void mc_zones_work(void);
-void mc_zones_fix(void);
 
 /* --- режимы --- */
 extern volatile uint8_t  json_mode;
@@ -259,9 +192,9 @@ extern volatile uint8_t  thermal_enable;
 extern volatile uint8_t  max_enable;
 extern volatile uint8_t  hw_enable;     /* аппаратная защита BKIN */
 extern volatile uint32_t arm_delay_ms;   /* AD — авторазблокировка после старта, мс */
-extern volatile uint8_t  inverter_sw;   
+extern volatile uint8_t  inverter_sw;
 extern volatile uint8_t  mc_armed;      /* UL — выход разрешён после старта */
-extern volatile uint8_t  rpm_virt_sw;   
+extern volatile uint8_t  rpm_virt_sw;
 extern volatile uint32_t rpm_virt;
 /* рабочий диапазон оборотов (RL/RH) — сужает RPM_MIN..RPM_MAX */
 extern volatile uint32_t rpm_lo, rpm_hi;
@@ -275,7 +208,6 @@ extern volatile uint32_t pause_time_ms;
 extern volatile uint32_t ss_step;
 extern volatile uint32_t ramp_step_up;
 extern volatile uint32_t ramp_step_down;
-extern volatile uint32_t line_voltage;
 
 /* --- режим разомкнутого контура (отладка) --- */
 extern volatile uint8_t  ol_mode;
@@ -298,41 +230,25 @@ extern volatile uint32_t boost_time_ms;  /* BT — длительность фо
 /* --- запрос сохранения во Flash (выполняется в главном цикле) --- */
 extern volatile uint8_t  mc_cfg_save_req;
 extern volatile uint8_t  mc_cfg_reset_req;
-extern volatile uint8_t  mc_cal_start_req;   /* AT: начать автонастройку */
-extern volatile uint8_t  mc_cal_abort_req;   /* AX: прервать             */
-extern volatile uint8_t  mc_cal_save_req;    /* AS: сохранить модель     */
-extern volatile uint8_t  mc_cal_dump_req;    /* AR: отчёт                */
-uint8_t  mc_cal_busy(void);                  /* 1 = идёт сбор, режим зафиксирован */
 extern volatile uint8_t  mc_trip_log_req;   /* запрос журнала аварий (EL) */
+
+/* --- диагностика: быстрый след срыва (FT) --- */
+extern volatile uint8_t  mc_fast_dump_req;
 
 /* ==========================================================================
  *  КОЛЬЦЕВАЯ ТРАССИРОВКА КОНТУРА (команда TD)
  *
- *  Зачем: телеметрия идёт 10 раз в секунду, а разбирать нужно колебания с
- *  периодом 100..300 мс — в кадре 10 Гц от них остаются две-три точки.
- *  Здесь пишется КАЖДЫЙ вызов контура скорости, то есть 225 отсчётов в
- *  секунду; кольцо на 256 отсчётов — это 1.14 с записи.
- *
- *  Структура занимает ровно 16 байт (8 полей по 2), кольцо — 4 КБ RAM.
- *  Поля: напряжение на двигателе (В), ток и уставка тока (0.01 А),
- *  обороты оценки, энкодера и ИЗМЕРЕННЫЕ (то, что видит ПИД), задание
- *  (об/мин), скважность (промилле). Без измеренных оборотов нельзя
- *  отделить выход ПИД от прямой связи и от ограничителя скорости уставки.
- *
- *  ВАЖНО: выгрузка идёт ТОЛЬКО в USB CDC (строки "T,..."), в Wi-Fi мост
- *  она не попадает вообще — панель ESP разбирает поток JSON и на
- *  посторонних строках ловит битые кадры.
+ *  Структура занимает ровно 16 байт (8 полей по 2), кольцо — 2 КБ RAM.
+ *  Поле w_est оставлено для совместимости формата строки "T,..." с ПК-софтом:
+ *  в этой (энкодерной) прошивке модели нет, поле всегда 0.
  * ========================================================================== */
-/* Трасса TD: 256 записей не влезали в RAM вместе с двумя каналами
-   датчика напряжения (нужно +256 Б под буфер АЦП). 128 записей дают
-   окно ~0.57 с вместо 1.14 — для формы сигнала достаточно. */
 #define LOOP_TRACE_N   128u
 
 typedef struct
 {
-  int16_t  u;       /* напряжение на двигателе, В   */
+  int16_t  u;       /* напряжение на двигателе, В (формула duty·UV), резерв */
   int16_t  i;       /* измеренный ток, 0.01 А       */
-  int16_t  w_est;   /* оценка модели, об/мин        */
+  int16_t  w_est;   /* резерв: модели нет, всегда 0 */
   int16_t  w_enc;   /* энкодер, об/мин              */
   int16_t  w_meas;  /* обороты для контура (ПИД), об/мин */
   int16_t  w_set;   /* задание, об/мин              */
@@ -377,7 +293,6 @@ int32_t  mc_get_enc_spread_pct(void);
 uint32_t mc_get_enc_duty(void);
 uint32_t mc_get_enc_glitch(void);
 uint32_t mc_get_enc_good(void);
-void     mc_speed_ref_reset(void);   /* сброс памяти контура при смене источника (SP) */
 uint32_t mc_stack_used(void);        /* фактический максимум стека, байт */
 
 extern volatile uint16_t mc_adc_buf[ADC_BUF_LEN];
