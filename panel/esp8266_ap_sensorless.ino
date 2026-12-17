@@ -825,49 +825,37 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
     </div>
 
     <div class="card wide">
-      <h2>Модель: фильтры и шкала</h2>
+      <h2>Ограничение тока (CL)</h2>
       <div class="modgrid">
-        <label class="f">EU, мс <b id="euV">355</b>
-          <input type="range" id="euR" min="200" max="500" step="5" value="355"></label>
-        <label class="f">EI, мс <b id="eiV">355</b>
-          <input type="range" id="eiR" min="200" max="500" step="5" value="355"></label>
-        <label class="f">UK, ‰ <b id="ukV">1480</b>
-          <input type="range" id="ukR" min="1300" max="1700" step="5" value="1480"></label>
-        <label class="f">UH, дВ <b id="uhV">600</b>
-          <input type="range" id="uhR" min="400" max="800" step="5" value="600"></label>
         <label class="f" title="ограничение тока; менять только на остановленном моторе">CL, А <b id="clV">2.40</b>
           <input type="range" id="clR" min="1" max="3" step="0.01" value="2.4"></label>
-        <label class="f">ED
-          <select id="edS" style="width:100%"><option value="0">ED0 — 2 с</option><option value="1" selected>ED1 — 0.7 с</option></select></label>
-        <label class="f">MT
-          <select id="mtS" style="width:100%"><option value="0">MT0 — заводская</option><option value="1">MT1 — калиброванная</option></select></label>
-        <label class="f">UO
-          <select id="uoS" style="width:100%"><option value="0">UO0 — датчик</option><option value="1" selected>UO1 — формула</option></select></label>
       </div>
       <p id="modMsg">—</p>
-      <label class="hint" style="display:flex;gap:8px;align-items:center;margin:6px 0">
-        <input type="checkbox" id="hvChk"> автоперезапуск после раскачки (HV)
-      </label>
       <p id="modInd" class="hint">—</p>
       <div class="btns" style="margin-top:8px">
         <button class="pri" id="modGo">Применить</button>
+      </div>
+      <ul class="legend">
+        <li><b>CL</b> — ограничение тока, амперы (2.40 А ≈ 2003 отсчёта). Менять только на остановленном моторе.</li>
+        <li><b>Применить</b> отправляет CL и сверяет с прошивкой кадром cfg.</li>
+      </ul>
+      <!-- Поля модели (EU/EI/UK/UH/ED/MT/UO/HV) и профили в SP0 неактивны —
+           скрыты. Элементы оставлены в DOM, чтобы JS блока (modApply/onCfg/
+           modFreeze) не падал на $('euR') и т.п. -->
+      <div style="display:none">
+        <label class="f">EU, мс <b id="euV">355</b><input type="range" id="euR" min="200" max="500" step="5" value="355"></label>
+        <label class="f">EI, мс <b id="eiV">355</b><input type="range" id="eiR" min="200" max="500" step="5" value="355"></label>
+        <label class="f">UK, ‰ <b id="ukV">1480</b><input type="range" id="ukR" min="1300" max="1700" step="5" value="1480"></label>
+        <label class="f">UH, дВ <b id="uhV">600</b><input type="range" id="uhR" min="400" max="800" step="5" value="600"></label>
+        <label class="f">ED<select id="edS" style="width:100%"><option value="0">ED0</option><option value="1" selected>ED1</option></select></label>
+        <label class="f">MT<select id="mtS" style="width:100%"><option value="0">MT0</option><option value="1">MT1</option></select></label>
+        <label class="f">UO<select id="uoS" style="width:100%"><option value="0">UO0</option><option value="1" selected>UO1</option></select></label>
+        <label class="hint"><input type="checkbox" id="hvChk"> автоперезапуск (HV)</label>
         <button id="modBase">Профиль: базовый</button>
         <button id="modBal">Баланс 300</button>
         <button id="modFast">Быстрый 250</button>
         <button id="modReset">Сбросить UI</button>
       </div>
-      <ul class="legend">
-        <li><b>EU</b> — фильтр напряжения в оценщике, мс. Больше — глаже, но модель опаздывает.</li>
-        <li><b>EI</b> — фильтр тока, мс. Меньше — быстрее реакция; ниже 300 на холостых начинается болтанка (красное значение).</li>
-        <li><b>UK</b> — масштаб шкалы модели, 1480 — рабочая точка; больше — модель считает выше.</li>
-        <li><b>UH</b> — потолок по измеренному напряжению, дВ (600 = 60 В).</li>
-        <li><b>CL</b> — ограничение тока, амперы (2.40 А ≈ 2003 отсчёта). Менять только на остановленном моторе.</li>
-        <li><b>ED</b> — забывание оценки на выбеге: ED0 — 2 с, ED1 — 0.7 с.</li>
-        <li><b>MT</b> — таблица kФ: MT0 заводская, MT1 калиброванная.</li>
-        <li><b>UO</b> — источник напряжения: UO0 датчик, UO1 формула.</li>
-        <li><b>EU/EI/ED</b> живут в RAM: после перезагрузки вернутся 355/355/ED1. UK/UH сохраняются командой «Сохранить в Flash».</li>
-        <li><b>Применить</b> отправляет команды по одной и сверяет с прошивкой кадром cfg. На вращающемся моторе меняются только EU/EI/ED; UK/UH/CL/MT/UO — на остановленном (ползунки заблокированы).</li>
-      </ul>
     </div>
 
     <div class="card wide" id="huntCard">
@@ -920,17 +908,8 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
       <p class="hint">Адаптивные коэффициенты по зонам оборотов. Kp, Ki, Kd — 0..10000; об/мин узла — 50..12000, значения выстраиваются по возрастанию. ZD приходит отдельной строкой и телеметрию не сбивает.</p>
     </div>
 
-        <div class="card wide">
-      <h2>Автонастройка</h2>
-      <div class="btns">
-        <button class="pri" id="calAt">Старт AT</button>
-        <button id="calAx">Стоп AX</button>
-        <button id="calRep">Отчёт AR</button>
-        <button id="calAs">Сохранить AS</button>
-      </div>
-      <div id="calSt" class="hint">—</div>
-      <pre id="calOut">—</pre>
-    </div>
+    <!-- Карточка «Автонастройка» удалена: команды AT/AX/AR/AS в облегчённой
+         SP0-прошивке не поддерживаются (автонастройка убрана). -->
 
     <div class="card wide">
       <h2>Терминал</h2>
@@ -1023,20 +1002,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
       </div>
       <p class="hint">WE0 выключает телеметрию и команды по Wi-Fi до перезагрузки STM32 — панель перестанет получать кадры.</p>
 
-      <h3 style="margin:16px 0 8px">Модель (SP1/SP2)</h3>
-      <div class="form form4">
-        <label class="f">MK, ‰<input type="number" id="mk" min="0" max="2000" step="10" value="400"></label>
-        <label class="f">MI, ‰<input type="number" id="mi" min="0" max="2000" step="10" value="100"></label>
-        <label class="f">MD, ‰<input type="number" id="md" min="0" max="2000" step="10" value="0"></label>
-        <label class="f">Таблица kФ<select id="mt" style="font:inherit;width:100%;color:var(--txt);background:#1d2530;border:1px solid var(--line);border-radius:9px;padding:8px 10px"><option value="1" selected>Калиброванная</option><option value="0">Заводская (×0.9)</option></select></label>
-      </div>
-      <div class="tgl">MF — заморозить est_scale<label class="sw"><input type="checkbox" id="mf" checked><span></span></label></div>
-      <div class="tgl">MR — ripple не трогает kp/kd<label class="sw"><input type="checkbox" id="mr" checked><span></span></label></div>
-      <div class="tgl">MQ — без прямой связи по току<label class="sw"><input type="checkbox" id="mq" checked><span></span></label></div>
-      <div class="btns" style="margin-top:8px">
-        <button class="pri" id="modelGo">Применить модельные</button>
-      </div>
-      <p class="hint">MK/MI/MD — промилле от базовых (1000 = штатно). Для P-only: 250/0/0; под нагрузкой обороты просядут — это ожидаемо. MF/MR/MQ — 1 = заморозка/отключение. MT — таблица kФ: калиброванная из Flash или заводская с масштабом 0.900.</p>
+      <!-- Секция «Модель (SP1/SP2)» удалена: MK/MI/MD/MT/MF/MR/MQ в SP0 нет. -->
     </details>
 
     <details>
@@ -1404,7 +1370,7 @@ function render(j){
   if($('encGl'))  $('encGl').textContent='т'+(j.eglt||0)+' к'+(j.egls||0)+' ш'+(j.eglw||0)+' а'+(j.egla||0);
   if($('encFrFd'))$('encFrFd').textContent=(j.fr!==undefined?j.fr:'—')+' / '+(j.fd!==undefined?j.fd:'—')+' / '+(j.ew!==undefined?j.ew:'—');
   if($('encTrip')){
-    var er=(j.trip===4)?('TRIP_ENC'+(j.ereason===1?' · обрыв':(j.ereason===2?' · залипание':''))):'—';
+    var er=(j.trip===4)?('TRIP_ENC'+(j.ereason===1?' · обрыв':(j.ereason===2?' · залипание':(j.ereason===3?' · пуск не подтв.':'')))):'—';
     setTxt('encTrip', er, (j.trip===4)?'v-warn':'v-ok');
   }
   if($('encLog')){
@@ -1794,8 +1760,8 @@ $('advGo').onclick=function(){
   commit(L);
 };
 
-$('mt').addEventListener('change',function(){ cmd('MT'+this.value); });
-$('modelGo').onclick=function(){
+if($('mt'))$('mt').addEventListener('change',function(){ cmd('MT'+this.value); });
+if($('modelGo'))$('modelGo').onclick=function(){
   var m=[['mk','MK'],['mi','MI'],['md','MD']];
   for(var i=0;i<m.length;i++){
     var v=$(m[i][0]).value;
@@ -1931,7 +1897,15 @@ function modProf(eu,ei,ed){ $('euR').value=eu; $('eiR').value=ei; $('edS').value
   $('euR').dispatchEvent(new Event('input')); $('eiR').dispatchEvent(new Event('input'));
   modDirty=true;
   $('modMsg').textContent='профиль применён к ползункам — нажмите «Применить»'; }
-$('modGo').onclick=modApply;
+/* В SP0 активен только CL — кнопку «Применить» направляем на отправку CL,
+   а не на modApply (тот слал мёртвые EU/EI/UK/UH/ED/MT/UO). */
+$('modGo').onclick=async function(){
+  var cl=modClCnt();
+  if(st&&st.on){ $('modMsg').textContent='мотор вращается: CL менять нельзя'; return; }
+  $('modMsg').textContent='отправляю: CL'+cl;
+  var ok=await cmd('CL'+cl);
+  $('modMsg').textContent=ok?'CL отправлено':'CL: нет связи';
+};
 $('modBase').onclick=function(){ modProf(355,355,'1'); };
 $('modBal').onclick=function(){ modProf(300,300,'0'); };
 $('modFast').onclick=function(){ if(confirm('250/250/ED1 ускоряет реакцию и может вызвать болтанку. Заполнить ползунки?')) modProf(250,250,'1'); };

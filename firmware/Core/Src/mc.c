@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-enc1"
+#define MCU_FW "30c84c5-enc2"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -130,7 +130,7 @@ static volatile uint32_t enc_gl_anom    = 0;  /* антиглитч кольца
 static volatile uint32_t enc_last_d     = 0;  /* последний принятый период, мкс */
 static volatile uint8_t  enc_med_active = 0;  /* 1 = работает медиана 3     */
 static volatile uint8_t  enc_moved      = 0;  /* привод уже вращался с пуска */
-static volatile uint8_t  enc_reason     = 0;  /* 0 нет, 1 обрыв, 2 залипание */
+static volatile uint8_t  enc_reason     = 0;  /* 0 нет,1 обрыв,2 залипание,3 пуск не подтв. */
 
 /* --- Диагностика энкодера для телеметрии и панели -------------------- */
 uint32_t mc_get_enc_age_us(void) { return mc_us() - enc_last_us; }
@@ -194,9 +194,11 @@ static void enc_push_period(uint32_t d, uint32_t now)
 #endif
   if (d > ENC_TIMEOUT_US)
   {
+    /* Таймаут = вал стоит. Метрики принятого периода НЕ трогаем: иначе
+       eage/eok «омолаживались» бы на каждом пустом такте, и таймер обрыва
+       (по возрасту enc_last_us) никогда не набирался. */
     enc_glitch++; enc_gl_timeout++;
     enc_med_cnt = 0;                   /* после остановки медиана только по новым */
-    enc_last_us = now;
     return;
   }
 
@@ -205,10 +207,6 @@ static void enc_push_period(uint32_t d, uint32_t now)
     enc_glitch++; enc_gl_short++;      /* дребезг: период не принимаем */
     return;
   }
-
-  enc_good++;
-  enc_last_us = now;
-  enc_last_d = d;
 
   /* Антиглитч. Различаем две аномалии:
        * КОРОТКИЙ период (<= половины среднего) — физически мгновенный
@@ -232,25 +230,38 @@ static void enc_push_period(uint32_t d, uint32_t now)
 
     if (short_anom || long_anom)
     {
-      uint8_t slowing = (d > avg * 2u);
       enc_anom_cnt++;
 
       if (enc_anom_cnt >= 8u)
       {
+        /* Реальный большой разгон/торможение: принимаем новый период и
+           перезаливаем кольцо. Это ПРИНЯТЫЙ период — обновляем метрики. */
         enc_anom_cnt = 0;
         for (uint8_t i = 0; i < ENC_PPR; i++)
           enc_ring[i] = d;
         enc_ring_sum = (uint32_t)ENC_PPR * d;
         enc_ring_idx = 0;
+        enc_good++;
+        enc_last_us = now;
+        enc_last_d  = d;
+        if (enc_med_cnt < 3u) enc_med_cnt++;
+        return;
       }
-      else if (!slowing)
-      {
-        enc_glitch++; enc_gl_anom++;
-      }
+
+      /* Отброшенный период: и короткий, и длинный считаем аномалией.
+         slowing (длинный) раньше молча не попадал в счётчики — теперь виден. */
+      enc_glitch++; enc_gl_anom++;
       return;
     }
     else enc_anom_cnt = 0;
   }
+
+  /* Период ПРИНЯТ. Только здесь обновляем «возраст фронта» и метрики:
+     eok/eper/eage отражают именно принятые периоды, а серия отброшенных
+     не сбрасывает таймер обрыва — возраст enc_last_us продолжает расти. */
+  enc_good++;
+  enc_last_us = now;
+  enc_last_d  = d;
 
   /* кольцевой буфер периодов: полный оборот = ровно ENC_PPR шт */
   uint32_t old = enc_ring[enc_ring_idx];
@@ -538,7 +549,6 @@ volatile uint32_t mc_thi_pm  = 0u;  /* таймер I²t-защиты, 0..1000 (
 static uint32_t   th_last_us = 0;
 static uint64_t   th_i2_acc  = 0;   /* накопленный mc_rms_sq по блокам */
 static uint32_t   th_i2_n    = 0;   /* сколько блоков накоплено */
-
 
 static void thermal_tick(void)
 {
@@ -1424,6 +1434,13 @@ static void control_reset(uint8_t src)
   ci_integral_fx = 0;
   enc_moved = 0u;
   enc_reason = 0u;
+  /* Новый пуск: метки энкодера сбрасываем. После стоянки возраст последнего
+     фронта огромен (таймаут его больше не «омолаживает»), и без сброса
+     TRIP_ENC (reason=1/3) сработал бы сразу после старта. */
+  enc_last_us   = mc_us();
+  enc_have_ctr  = 0u;
+  enc_have_rise = 0u;
+  enc_first     = 1u;
   soft_start = 0;
   oc_frames = 0;
   rpm_ramp = 100;      /* стартуем всегда со 100, ползём вниз по уставке */
@@ -1470,6 +1487,7 @@ typedef struct
   uint16_t cur;     /* ток, отсчёты АЦП */
   uint16_t duty;    /* скважность, промилле */
   uint8_t  code;    /* mc_trip_t */
+  uint8_t  reason;  /* enc_reason для TRIP_ENC: 0/1/2/3 */
 } TripLog_t;
 
 static TripLog_t trip_log[TRIP_LOG_N];
@@ -1493,6 +1511,9 @@ static void trip_log_add(mc_trip_t t)
   e->cur  = (uint16_t)(mc_i_meas > 0 ? mc_i_meas : 0);
   e->duty = (uint16_t)mc_duty;
   e->code = (uint8_t)t;
+  /* Причина TRIP_ENC (обрыв/залипание/пуск) сохраняется в журнал: после
+     сброса защёлки кнопкой иначе её уже не восстановить. */
+  e->reason = (t == TRIP_ENC) ? enc_reason : 0u;
 
   trip_log_pos = (uint8_t)((trip_log_pos + 1u) % TRIP_LOG_N);
   if (trip_log_cnt < TRIP_LOG_N) trip_log_cnt++;
@@ -1503,7 +1524,7 @@ static void trip_log_add(mc_trip_t t)
    по запросу: и по USB, и по Wi-Fi, кто первый ответил — тот и снял флаг. */
 static void trip_log_dump(void)
 {
-  static char lbuf[864];   /* 16 записей журнала аварий (~53 Б на запись) */
+  static char lbuf[1024];  /* 16 записей журнала аварий (~60 Б на запись) */
   int n = snprintf(lbuf, sizeof(lbuf), "{\"tlog\":[");
   uint8_t start = (uint8_t)((trip_log_pos + TRIP_LOG_N - trip_log_cnt) % TRIP_LOG_N);
 
@@ -1511,10 +1532,11 @@ static void trip_log_dump(void)
   {
     const TripLog_t *e = &trip_log[(start + k) % TRIP_LOG_N];
     int m = snprintf(lbuf + n, sizeof(lbuf) - n,
-                     "%s{\"c\":%u,\"ms\":%lu,\"r\":%d,\"i\":%u,\"d\":%u}",
+                     "%s{\"c\":%u,\"ms\":%lu,\"r\":%d,\"i\":%u,\"d\":%u,\"er\":%u}",
                      k ? "," : "", (unsigned)e->code,
                      (unsigned long)e->ms, (int)e->rpm,
-                     (unsigned)e->cur, (unsigned)e->duty);
+                     (unsigned)e->cur, (unsigned)e->duty,
+                     (unsigned)e->reason);
     if (m <= 0 || n + m >= (int)sizeof(lbuf)) break;
     n += m;
   }
@@ -1546,180 +1568,6 @@ static void trip_set(mc_trip_t t)
 /* Внешняя установка защёлки — для трипов, обнаруженных вне mc.c
    (например, сброс по watchdog, который виден только при старте) */
 void mc_trip_set_external(mc_trip_t t) { trip_set(t); }
-
-/* Шаг автомата пуска. Вызывается с такта контура (~225 Гц) из
-   speed_and_limits(). Всё здесь медленное — быстрый такт АЦП не затрагивается. */
-static void mc_sl_start_step(void)
-{
-#if MC_SL_START_ENABLE
-  uint32_t now = HAL_GetTick();
-  int32_t  i, e, drpm;
-  uint32_t u;
-  uint8_t  candidate;
-
-  if (!mc_inverter_on || tq_mode || ol_mode)
-  {
-    mc_sl_reset(0u);
-    return;
-  }
-
-  if (mc_trip != TRIP_NONE)
-  {
-    /* Авария. FAULT — защёлка автомата: она НЕ сбрасывается на следующих
-       тактах с активной защёлкой, иначе после RS обычный ПИД молча подхватил
-       бы привод. Выход из FAULT — только новый старт (control_reset(1)).
-       Если авария случилась в RUN (привод уже работал), остаёмся в IDLE:
-       дальше штатная логика защиты и авторестарта. */
-    if (mc_sl_state != MC_SL_FAULT)
-      mc_sl_state = mc_sl_start_active() ? MC_SL_FAULT : MC_SL_IDLE;
-    mc_sl_i_cmd = 0;
-    return;
-  }
-
-  /* Из IDLE пуск НЕ начинается сам: автомат взводится только командой старта
-     (control_reset(1)). Иначе после аварии или ручного сброса привод молча
-     пошёл бы в разгон заново. */
-
-  /* --- Достоверность оценки модели: ток достаточен, противо-ЭДС заметна,
-     обороты выше порога, скачок оценки правдоподобен. --- */
-  i = (mc_i_meas < 0) ? -mc_i_meas : mc_i_meas;
-  u = (uint32_t)(((uint64_t)mc_duty * line_voltage * 141ULL) / 1000ULL / 100ULL);
-  /* Та же температурная поправка R, что в est_rpm: на прогретом моторе
-     порог MC_SL_E_MIN_V не должен считаться по холодному R. */
-  float r_eff = r_eff_ohm();
-  e = (int32_t)u - (int32_t)(((float)i * r_eff) / (float)I_CNT_PER_A);
-
-  drpm = mc_rpm_est - mc_sl_prev_rpm;
-  if (drpm < 0) drpm = -drpm;
-  mc_sl_prev_rpm = mc_rpm_est;
-
-  candidate = (i >= MC_SL_I_VALID && e >= MC_SL_E_MIN_V &&
-               mc_rpm_est >= MC_SL_N_MIN && drpm <= MC_SL_DRPM_MAX) ? 1u : 0u;
-
-  if (candidate)
-  {
-    if (mc_sl_valid_cnt < MC_SL_VALID_N) mc_sl_valid_cnt++;
-  }
-  else mc_sl_valid_cnt = 0u;
-
-  switch (mc_sl_state)
-  {
-    case MC_SL_PRECHARGE:
-      mc_sl_i_cmd = 0;
-      if ((now - mc_sl_state_ms) >= MC_SL_PRECHARGE_MS)
-      {
-        mc_sl_state = MC_SL_RAMP;
-        mc_sl_state_ms = now;
-      }
-      break;
-
-    case MC_SL_RAMP:
-      if ((now - mc_sl_state_ms) >= MC_SL_RAMP_TIMEOUT_MS)
-      {
-        mc_sl_state = MC_SL_FAULT;
-        mc_sl_i_cmd = 0;
-        trip_set(TRIP_ENC);     /* нет отклика по скорости — мотор не стронулся */
-        break;
-      }
-
-      if (mc_sl_i_cmd < MC_SL_I_RAMP)
-      {
-        mc_sl_i_cmd += MC_SL_I_STEP;
-        if (mc_sl_i_cmd > MC_SL_I_RAMP) mc_sl_i_cmd = MC_SL_I_RAMP;
-      }
-      else
-      {
-        mc_sl_state = MC_SL_SEARCH;
-        mc_sl_state_ms = now;
-      }
-      break;
-
-    case MC_SL_SEARCH:
-      if ((now - mc_sl_state_ms) >= MC_SL_SEARCH_TIMEOUT_MS)
-      {
-        mc_sl_state = MC_SL_FAULT;
-        mc_sl_i_cmd = 0;
-        trip_set(TRIP_ENC);
-        break;
-      }
-
-      if (mc_sl_i_cmd < MC_SL_I_SEARCH)
-      {
-        mc_sl_i_cmd += MC_SL_I_STEP;
-        if (mc_sl_i_cmd > MC_SL_I_SEARCH) mc_sl_i_cmd = MC_SL_I_SEARCH;
-      }
-
-      if (mc_sl_valid_cnt >= MC_SL_VALID_N && rpm_target >= MC_SL_N_MIN)
-      {
-        /* 1. СНАЧАЛА согласуем задание скорости с фактической: рампа стартует
-              со 100 об/мин и к моменту передачи может быть далеко позади.
-              Выше операторского задания не поднимаем — если вал разогнался
-              больше, пусть ПИД штатно притормозит. Если задание снизили уже
-              в SEARCH, рампа может остаться выше него — срезаем её к заданию,
-              иначе ПИД получит уставку, которую оператор отменил. */
-        {
-          int32_t ms = mc_rpm_meas;
-          if (ms > rpm_target) ms = rpm_target;
-          if (rpm_ramp > rpm_target) rpm_ramp = rpm_target;
-          if (rpm_ramp < ms) rpm_ramp = ms;
-          mc_rpm_set = rpm_ramp;
-        }
-
-        /* 2. Только теперь считаем ошибку по ИТОГОВОМУ заданию: интегратор
-              должен компенсировать P именно той ошибки, которую увидит первый
-              вызов speed_loop(). Иначе будет рывок тока и D-импульс. */
-        {
-          int32_t err = speed_err_dz(mc_rpm_set, mc_rpm_meas);
-          err = clamp(err, -SPEED_ERR_CLAMP, SPEED_ERR_CLAMP);
-
-          sp_err_filt_fx = TO_FX(err);
-          sp_err_prev_fx = TO_FX(err);
-          sp_ff = 0;
-          i_ff_slow = mc_i_meas;
-
-          if (ki_act > 0)
-          {
-            int32_t p = (int32_t)(((int64_t)err * kp_act * I_CNT_PER_A) / 1000000LL);
-            int32_t need = i_ref_slew - p;
-            sp_integral_fx = (int32_t)(((int64_t)need * 100000000LL) /
-                                       ((int64_t)ki_act * I_CNT_PER_A));
-            sp_integral_fx = clamp(sp_integral_fx, -2000000, 2000000);
-          }
-          else sp_integral_fx = 0;
-        }
-
-        sp_want     = i_ref_slew;
-        sp_want_pid = i_ref_slew;
-
-        mc_sl_state = MC_SL_RUN;
-        mc_sl_lost_cnt = 0u;
-      }
-      break;
-
-    case MC_SL_RUN:
-      if (!candidate)
-      {
-        if (++mc_sl_lost_cnt >= MC_SL_LOST_N)
-        {
-          /* Оценка пропала — назад в поиск, уставку не обнуляем. */
-          mc_sl_state = MC_SL_SEARCH;
-          mc_sl_state_ms = now;
-          mc_sl_i_cmd = i_ref_slew;
-          mc_sl_valid_cnt = 0u;
-          mc_sl_lost_cnt = 0u;
-        }
-      }
-      else mc_sl_lost_cnt = 0u;
-      break;
-
-    case MC_SL_FAULT:
-    case MC_SL_IDLE:
-    default:
-      mc_sl_i_cmd = 0;
-      break;
-  }
-#endif
-}
 
 /* Аппаратная авария по входу TIM1_BKIN (компаратор шунта). Вызывается из
    TIM1_BRK_IRQHandler. Ключ уже погашен железом (MOE сброшен аппаратурой),
@@ -2093,7 +1941,7 @@ static void speed_and_limits(uint32_t dt_us)
 
     if (rpe >= ENC_MOVE_RPM) enc_moved = 1u;   /* ход был — обрыв отличим */
 
-    if (!ol_mode && !tq_mode && mc_inverter_on && !soft_start && driving &&
+    if (!ol_mode && !tq_mode && mc_inverter_on && driving &&
         rpe < ENC_STALL_RPM && age_ms > ENC_FAULT_MS)
     {
       if (enc_moved || !i_sat)
@@ -2102,6 +1950,19 @@ static void speed_and_limits(uint32_t dt_us)
         trip_set(TRIP_ENC);
       }
       /* иначе — заклинивание под током: разбираются OC и тепловая модель */
+    }
+
+    /* Пуск не подтверждён: привод подан, но ход так и не появился за
+       ENC_START_CONFIRM_MS. Это ловит мёртвый датчик/разомкнутую петлю в
+       полосе ENC_STALL..ENC_MOVE (где признак reason=1 ещё молчит) и когда
+       вал так и не стронулся. Заклинивание (ток в потолке, i_sat) НЕ трогаем —
+       его ведут OC/I2t. Условие по i_sat исключает ложный обрыв при заклине. */
+    if (!ol_mode && !tq_mode && mc_inverter_on && driving &&
+        !enc_moved && rpe < ENC_MOVE_RPM && !i_sat &&
+        (now - on_tick) > ENC_START_CONFIRM_MS)
+    {
+      enc_reason = 3u;        /* пуск не подтверждён */
+      trip_set(TRIP_ENC);
     }
   }
 
@@ -2117,29 +1978,11 @@ static void speed_and_limits(uint32_t dt_us)
       trip_set(TRIP_OVERSPEED);
   }
 
-  /* --- Залипание показания: ШИМ высокий, обороты не меняются -------------
-     Ловит «застывшее» кольцо (дребезг/залипание фронта) при реальном
-     вращении. Порог по ШИМ — половина PWM_MAX, чтобы работать и при DL < 75 %. */
-  {
-    static int32_t  rpm_prev = 0;
-    static uint32_t stuck_us = 0;
-    uint8_t driving = (mc_duty > (uint32_t)(PWM_MAX / 2)) ||
-                      (mc_i_ref > (int32_t)(current_limit * 3 / 4));
-    if (!ol_mode && !tq_mode && mc_inverter_on && driving)
-    {
-      int32_t d = mc_rpm_enc - rpm_prev;
-      if (d < 0) d = -d;
-      /* Порог 5: на низких оборотах фильтрованный rpm подолгу стоит из-за
-         грубости 60 PPR. */
-      if (d < 5)
-      {
-        if (stuck_us == 0) stuck_us = now;
-        else if ((now - stuck_us) > 1500000u) { enc_reason = 2u; trip_set(TRIP_ENC); }
-      }
-      else { stuck_us = 0; rpm_prev = mc_rpm_enc; }
-    }
-    else { stuck_us = 0; rpm_prev = mc_rpm_enc; }
-  }
+  /* Блок «залипание показания» УДАЛЁН: он считал аварией неизменность
+     ФИЛЬТРОВАННОГО mc_rpm_enc на установившемся режиме — а это норма, не
+     отказ; плюс порог был в миллисекундах (now = HAL_GetTick), где 1500000u
+     = 25 минут. Обрыв/отказ датчика уже ловят возраст enc_last_us (reason=1)
+     и признак «пуск не подтверждён» (reason=3) — без ложных TRIP_ENC. */
   /* --- Достоверность датчика тока ------------------------------------------
      Есть заметный ШИМ — ток ОБЯЗАН быть. Нулевой ток при работающем
      двигателе означает обрыв шунта или усилителя, а не лёгкую нагрузку.
@@ -2262,9 +2105,6 @@ static void speed_and_limits(uint32_t dt_us)
   }
   mc_rpm_set = mc_inverter_on ? rpm_ramp : rpm_target;
 
-  /* Автомат бездатчикового пуска: на такте контура, после обновления
-     измерений и уставки. При MC_SL_START_ENABLE 0 функция пустая. */
-  mc_sl_start_step();
 
   /* --- Трассировка: пишем КАЖДЫЙ вызов контура (225 Гц) ------------------
      Телеметрия 10 Гц не видит колебаний с периодом 100..300 мс — а именно
@@ -2542,7 +2382,7 @@ static void telemetry(void)
       "\"wtx\":%lu,\"wdr\":%lu,\"wrx\":%lu,\"won\":%u,"
       "\"nc\":%u,\"nt\":%lu,\"nm\":%lu,"
       "\"tg\":%ld,\"rmp\":%ld,\"rs\":%u,\"rn\":%u,\"ht\":%u,"
-      "\"soft\":%lu,\"ecnt\":%u,\"mfw\":\"%s\","
+      "\"soft\":%lu,\"ecnt\":%u,\"mfw\":\"%s\",\"kl\":\"%s\","
       "\"swant\":%ld,\"sint\":%ld,\"wp\":%ld,\"ff\":%ld}\r\n",
       (long)mc_i_meas, (unsigned long)mc_rms, (unsigned long)mc_pot_raw, (unsigned long)tq_pot_raw,
       (long)mc_rpm_meas, (long)mc_rpm_set, (long)mc_rpm_enc, (unsigned)0u,
@@ -2583,7 +2423,7 @@ static void telemetry(void)
       (unsigned long)wifi_rx_cmds, (unsigned)mc_wifi_online(),
       (unsigned)nc_en, (unsigned long)nc_thr, (unsigned long)nc_mul,
       (long)rpm_target, (long)rpm_ramp, (unsigned)rst_src, (unsigned)rst_cnt, (unsigned)hw_cnt,
-      (unsigned long)soft_start, (unsigned)enc_ring_cnt, MCU_FW,
+      (unsigned long)soft_start, (unsigned)enc_ring_cnt, MCU_FW, mc_cmd_last(),
       (long)sp_want, (long)sp_integral_fx,
       (long)sp_want_pid, (long)sp_ff);
 
@@ -2868,6 +2708,15 @@ void mc_task(void)
          это бросок тока через ключ. */
       if (soft_start < (uint32_t)PWM_MAX && d > soft_start) d = soft_start;
 
+      /* DL действует И в OL: предел скважности — защита от разноса, он не
+         должен обходиться разомкнутым режимом (мотор и тут может разогнаться
+         выше, чем нужно). В TQ предел уже применён в общем пути ниже. */
+      if (duty_lim_pct > 0u)
+      {
+        uint32_t dl = ((uint32_t)PWM_MAX * (uint32_t)duty_lim_pct) / 100u;
+        if (d > dl) d = dl;
+      }
+
       mc_duty = d;
       pwm_apply(mc_duty);
 
@@ -3114,8 +2963,13 @@ void mc_task(void)
        остаётся без запаса по напряжению — на 6000 об/мин под нагрузкой он
        валился до 2500. Поэтому добавляем условие по оборотам: пока вал
        вращается, потолок пуска не действует. */
-    if (START_PWM_MAX_PCT > 0 && mc_rpm_meas < 500 &&
-        (HAL_GetTick() - start_tick) < START_PWM_TIME_MS)
+    /* Плюс страховка от «слепого» разгона: пока ход не подтверждён
+       (enc_moved==0), пусковой потолок держим до ENC_START_CONFIRM_MS.
+       Обычный пуск достигает 500 об/мин за <800 мс и снимает потолок как
+       раньше — на нормальную работу не влияет, только на мёртвый энкодер. */
+    if (START_PWM_MAX_PCT > 0 &&
+        ((mc_rpm_meas < 500 && (HAL_GetTick() - start_tick) < START_PWM_TIME_MS) ||
+         (!enc_moved && (HAL_GetTick() - start_tick) < ENC_START_CONFIRM_MS)))
     {
       int32_t sm = (PWM_MAX * (int32_t)START_PWM_MAX_PCT) / 100;
       if (duty_max > sm) duty_max = sm;

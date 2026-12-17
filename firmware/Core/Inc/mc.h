@@ -136,6 +136,7 @@ typedef enum
 #define ENC_MIN_WIDTH_US    15u     /* импульс уже — помеха, не прорезь      */
 #define ENC_MOVE_RPM        30u     /* выше — считаем, что привод реально ехал */
 #define ENC_STALL_RPM       10u     /* ниже — нет вращения                      */
+#define ENC_START_CONFIRM_MS 5000u  /* пуск не подтверждён: нет хода за это время */
 #define ENC_USE_CENTER      1       /* 1 = по центрам прорезей, 0 = старый   */
 #define BTN_DEB_MS          30u
 
@@ -298,8 +299,9 @@ uint32_t mc_get_enc_good(void);
 uint32_t mc_get_enc_age_us(void);      /* возраст последнего фронта, мкс   */
 uint32_t mc_get_enc_period_us(void);   /* последний принятый период, мкс   */
 uint32_t mc_get_enc_med_active(void);  /* 1 = работает медиана 3 периодов  */
-uint32_t mc_get_enc_reason(void);      /* причина TRIP_ENC: 0/1/2          */
+uint32_t mc_get_enc_reason(void);      /* причина TRIP_ENC: 0/1/2/3        */
 uint32_t mc_get_enc_gl(uint8_t k);     /* глитчи: 0 таймаут,1 короткий,2 ширина,3 антиглитч */
+const char *mc_cmd_last(void);         /* последняя принятая STM32 строка (для поля kl) */
 uint32_t mc_stack_used(void);        /* фактический максимум стека, байт */
 
 extern volatile uint16_t mc_adc_buf[ADC_BUF_LEN];
