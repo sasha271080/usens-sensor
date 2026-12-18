@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-enc6"
+#define MCU_FW "30c84c5-enc7"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -1664,6 +1664,7 @@ void mc_trip_reset(void)
   uint8_t had_trip = (mc_trip != TRIP_NONE) ? 1u : 0u;
   uint8_t was      = (uint8_t)mc_trip;   /* тип защёлки ДО обнуления */
 
+  start_prev = 0u;   /* RS — явный пусковой запрос: следующий опрос даст фронт */
   mc_trip = TRIP_NONE;
   thermal_integral = 0;
   oc_frames    = 0;
@@ -1714,6 +1715,13 @@ void mc_trip_reset(void)
     __HAL_TIM_MOE_ENABLE(&htim1);
   }
   trip_time_ms = HAL_GetTick();
+}
+
+/* Явный пусковой запрос из команды (ON): сбросить start_prev, чтобы
+   button_task() увидел фронт и выполнил полный пуск (control_reset(1)). */
+void mc_request_start(void)
+{
+  start_prev = 0u;
 }
 
 /* ==========================================================================
@@ -2232,9 +2240,10 @@ static void button_task(void)
      включённым: без проверки фронта цикл снова поднимал бы MOE и пускал
      двигатель в ту же аварию каждый блок АЦП. Снять TRIP_HW можно
      выключением/включением тумблера, командой ON после HB или RS. */
-  uint8_t start_edge = (next && !start_prev) ? 1u : 0u;
+  uint8_t req = next;   /* запрос до запирания под защёлкой */
+  uint8_t start_edge = (req && !start_prev) ? 1u : 0u;
 
-  if (next && !mc_inverter_on && start_edge)
+  if (req && !mc_inverter_on && start_edge && !hw_stop_pending)
   {
     /* ПОЛНЫЙ СБРОС при каждом пуске. Раньше trac_duty, mode0_oc_cnt и
        thermal_integral были static и сохранялись между пусками: после
@@ -2274,10 +2283,18 @@ static void button_task(void)
   }
   /* Активная защёлка и окно останова после TRIP_HW запирают выход.
      Это не даёт тумблеру оставаться в состоянии ON под latch и не позволяет
-     soft_start расти без реального разрешённого запуска. */
-  if (mc_trip != TRIP_NONE || hw_stop_pending) next = 0;
+     soft_start расти без реального разрешённого запуска. Авторестарт TRIP_OC
+     в режиме 0 сохраняется (next не запирается). start_prev — по запросу req,
+     а не по принудительному next, иначе включённый тумблер под защёлкой даёт
+     ложный start_edge и мгновенно снимает защёлку. */
+  if ((mc_trip != TRIP_NONE &&
+       !(mc_trip == TRIP_OC && current_prot_mode == 0)) ||
+      hw_stop_pending)
+  {
+    next = 0;
+  }
   mc_inverter_on = next;
-  start_prev     = next;
+  start_prev     = req;
 
   /* Авторазблокировка после старта: один раз, через заданное время.
      Позволяет работать без панели (тумблер + задатчики). */

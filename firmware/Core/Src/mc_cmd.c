@@ -107,7 +107,11 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
 
   /* ON действует только после разблокировки UL1: иначе кнопка «Пуск»
      молча включала бы выход в обход стартовой защёлки. */
-  if (match(buf, len, "ON", 2)) { if (mc_armed) inverter_sw = 1; return; }
+  if (match(buf, len, "ON", 2))
+  {
+    if (mc_armed) { inverter_sw = 1; mc_request_start(); }
+    return;
+  }
   if (match(buf, len, "OF", 2)) { inverter_sw = 2; return; }
   if (match(buf, len, "HB", 2)) { inverter_sw = 0; return; }
 

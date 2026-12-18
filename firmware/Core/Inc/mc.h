@@ -291,6 +291,7 @@ void     mc_cmd_parse(const uint8_t *buf, uint32_t len);
 void     mc_usb_cmd_put(const uint8_t *buf, uint32_t len);  /* из USB-ISR */
 void     mc_usb_cmd_poll(void);                             /* главный цикл */
 void     mc_trip_reset(void);
+void     mc_request_start(void);
 uint32_t mc_get_adc_overrun(void);
 int32_t  mc_get_enc_spread_pct(void);
 uint32_t mc_get_enc_duty(void);
