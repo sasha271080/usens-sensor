@@ -1,5 +1,6 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.98     2026-12-18      2.98: ревью docs/84 — потоковое чтение тела (body_first_ms/body_last_ms/body_bytes/content_len), на ESP send_us/send_max/send_slow/send_last/send_len, hcMax, WiFi.channel
+   ВЕРСИЯ ПАНЕЛИ 2.99     2026-12-18      2.99: ревью docs/88 — per-request диагностика отдачи: rid запроса (браузер→ESP), sendBytes (фактически записано), sendRid, sendShort (короткая запись), запись последней медленной отправки slow_rid/slow_us/slow_bytes/slow_len/slow_ago; CSV 133 колонки
+   2.98 2026-12-18             2.98: ревью docs/84 — потоковое чтение тела (body_first_ms/body_last_ms/body_bytes/content_len), на ESP send_us/send_max/send_slow/send_last/send_len, hcMax, WiFi.channel
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -157,7 +158,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.98-sens"
+#define FW_VERSION      "2.99-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -1139,6 +1140,7 @@ function diagNow(){
   return (window.performance && performance.now) ? performance.now() : Date.now();
 }
 var pollBusy=false;
+var pollRid=0, pollCurRid='';   /* 2.99: rid каждого fetch для CSV */
 async function poll(){
   if(pollBusy) return;
   if(cmdOn) return;          /* идёт запись — не отнимаем у сервера соединение */
@@ -1148,6 +1150,7 @@ async function poll(){
   var bodyFirst=null, bodyLast=null, bodyBytes=0, contentLen=null;
   var phase='fetch';
   var t0=diagNow();
+  var rid=++pollRid; pollCurRid=rid;
   try{
     var pOpts={cache:'no-store'};
     if(window.AbortController){
@@ -1155,7 +1158,7 @@ async function poll(){
       pOpts.signal=pCtl.signal;
       pTmo=setTimeout(function(){ pCtl.abort(); }, 800);
     }
-    var r=await fetch('/api/data',pOpts);
+    var r=await fetch('/api/data?rid='+rid,pOpts);
     phase='body';
     headMs=Math.round(diagNow()-t0);
     h=r.headers.get('X-Stm')||'none';
@@ -1661,7 +1664,9 @@ function diagCols(evt,dur,xstm,xage,headMs,bodyFirst,bodyLast,bodyBytes,contentL
           lastInfoMs ? Math.round(diagNow()-lastInfoMs) : '',
           g(headMs), g(bodyFirst), g(bodyLast), g(bodyBytes), g(contentLen),
           f('sendUs'), f('sendMaxUs'), f('sendSlow'), f('sendLast'), f('sendLen'),
-          f('hcMax'), f('chan'), f('apchan')];
+          f('hcMax'), f('chan'), f('apchan'),
+          pollCurRid, f('sendBytes'), f('sendRid'), f('sendShort'),
+          f('slowRid'), f('slowUs'), f('slowBytes'), f('slowLen'), f('slowAgo')];
 }
 function csvOverflow(){
   if(csvOn && csvRows.length>=20000 && !csvFullNoted){
@@ -1706,7 +1711,7 @@ $('csvBtn').onclick=function(){
   }
   csvOn=false;
   $('csvBtn').textContent='Записать CSV'; $('csvBtn').classList.remove('on');
-  var head='t,rpm,rpm_set,renc,cur_a,rms_a,duty_pct,trip,iref_a,cl_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,kpm,kdm,bk,bki,bkd,cikp,ciki,th,rr,pl,thp,thf,tht,thi,eg,eok,ew,eper,eage,emed,eglt,egls,eglw,egla,ereason,esp,eduty,ovr,fr,fd,sl,ss,ru,rd,bt,cls_a,cn_a,tcap,tband,tdz,trate,timax_a,tfloor_a,thold,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,soft,ecnt,mfw,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,tfo,won,wrx,nc,nt,nm,kl,cmd,evt,dur_ms,xstm,xage,ehreq,eframes,efps,ebad,egap,egapnow,erssi,eclients,eup,einfo_age_ms,ehead_ms,body_first_ms,body_last_ms,body_bytes,content_len,esend_us,esend_max_us,esend_slow,esend_last,esend_len,ehcmax,echain,echap\n';
+  var head='t,rpm,rpm_set,renc,cur_a,rms_a,duty_pct,trip,iref_a,cl_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,kpm,kdm,bk,bki,bkd,cikp,ciki,th,rr,pl,thp,thf,tht,thi,eg,eok,ew,eper,eage,emed,eglt,egls,eglw,egla,ereason,esp,eduty,ovr,fr,fd,sl,ss,ru,rd,bt,cls_a,cn_a,tcap,tband,tdz,trate,timax_a,tfloor_a,thold,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,soft,ecnt,mfw,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,tfo,won,wrx,nc,nt,nm,kl,cmd,evt,dur_ms,xstm,xage,ehreq,eframes,efps,ebad,egap,egapnow,erssi,eclients,eup,einfo_age_ms,ehead_ms,body_first_ms,body_last_ms,body_bytes,content_len,esend_us,esend_max_us,esend_slow,esend_last,esend_len,ehcmax,echain,echap,rid,esnd_bytes,esnd_rid,esnd_short,slow_rid,slow_us,slow_bytes,slow_len,slow_ago\n';
   var blob=new Blob([head+csvRows.join('')],{type:'text/csv;charset=utf-8'});
   var a=document.createElement('a');
   a.href=URL.createObjectURL(blob);
@@ -2313,12 +2318,23 @@ static void handleFull()
    (>100 мс) и последние значения; hcMaxUs — максимальное время одного
    вызова web.handleClient() в loop(). */
 static uint32_t sendUs = 0, sendMaxUs = 0, sendSlow = 0, sendLast = 0, sendLen = 0;
+static uint32_t sendBytes = 0;   /* фактически записано байт в последней отдаче */
+static uint32_t sendRid = 0;     /* rid последнего /api/data (0 — не передан)   */
+static uint32_t sendShort = 0;   /* отдач, где записано меньше lastLen          */
+/* Последняя медленная (>100 мс) отправка: rid, время, байты, длина, когда.    */
+static uint32_t slowRid = 0, slowUs = 0, slowBytes = 0, slowLen = 0, slowAtMs = 0;
 static uint32_t hcMaxUs = 0;
 
 static void handleData()
 {
   httpReq++;
   lastPollMs = millis();
+  uint32_t rid = 0u;                      /* rid приходит с каждым fetch (2.99) */
+  if (web.hasArg("rid"))
+  {
+    int r = web.arg("rid").toInt();
+    if (r > 0) rid = (uint32_t)r;
+  }
 
   web.sendHeader("Cache-Control", "no-store");
   web.sendHeader("Access-Control-Allow-Origin", "*");
@@ -2343,12 +2359,40 @@ static void handleData()
      String на 1.2 КБ каждые 200–300 мс и фрагментировал кучу. */
   web.setContentLength(lastLen);
   web.send(200, "application/json", "");
+  /* 2.99: вместо sendContent — собственная запись кусками, чтобы знать,
+     сколько байт реально записано (short write) и привязать отдачу к rid.
+     Таймаут по умолчанию тот же (WiFiClient._timeout = 1000 мс); это не
+     «неблокирующий» вариант, только измерение. */
+  WiFiClient& cl = web.client();
   uint32_t tS = micros();
-  web.sendContent(lastFrame);
+  uint16_t sent = 0;
+  if (web.method() == HTTP_HEAD)
+  {
+    sent = lastLen;                       /* как sendContent: тело не шлём */
+  }
+  else
+  {
+    while (sent < lastLen)
+    {
+      size_t n = cl.write(reinterpret_cast<const uint8_t*>(lastFrame) + sent,
+                          (size_t)(lastLen - sent));
+      if (n == 0u) break;
+      sent += (uint16_t)n;
+      if (sent < lastLen) yield();
+    }
+  }
   sendUs = micros() - tS;
+  sendBytes = sent;
+  sendRid = rid;
   sendLen = lastLen;
   if (sendUs > sendMaxUs) sendMaxUs = sendUs;
-  if (sendUs > 100000u) sendSlow++;
+  if (sendUs > 100000u)
+  {
+    sendSlow++;
+    slowRid = rid; slowUs = sendUs; slowBytes = sent; slowLen = lastLen;
+    slowAtMs = millis();
+  }
+  if (sent != lastLen) { sendShort++; cl.stop(); }
   sendLast = sendUs;
 }
 
@@ -2468,6 +2512,14 @@ static void handleInfo()
   j += ",\"sendSlow\":"; j += sendSlow;
   j += ",\"sendLast\":"; j += sendLast;
   j += ",\"sendLen\":";  j += sendLen;
+  j += ",\"sendBytes\":"; j += sendBytes;
+  j += ",\"sendRid\":";   j += sendRid;
+  j += ",\"sendShort\":"; j += sendShort;
+  j += ",\"slowRid\":";   j += slowRid;
+  j += ",\"slowUs\":";    j += slowUs;
+  j += ",\"slowBytes\":"; j += slowBytes;
+  j += ",\"slowLen\":";   j += slowLen;
+  j += ",\"slowAgo\":";   j += (slowAtMs ? (millis() - slowAtMs) : 0u);
   j += ",\"hcMax\":";    j += (hcMaxUs + 500u) / 1000u;
   j += ",\"chan\":";     j += (uint8_t)WiFi.channel();
   j += ",\"apchan\":";   j += (uint8_t)AP_CH;
