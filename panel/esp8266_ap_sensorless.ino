@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.95     2026-12-18      Диагностика связи в CSV: evt/dur_ms/xstm/xage + снимок /api/info (ehreq…eup), события неудачных fetch отдельными строками
+   ВЕРСИЯ ПАНЕЛИ 2.96     2026-12-18      2.96: aux_cfg/hg/lt/fast в CSV, сохранённые X-Stm/X-Frame-Age в catch, einfo_age_ms, ehead_ms, уведомление о лимите строк (ревью docs/78)
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -157,7 +157,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.95-sens"
+#define FW_VERSION      "2.96-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -1141,6 +1141,7 @@ async function poll(){
   if(cmdOn) return;          /* идёт запись — не отнимаем у сервера соединение */
   pollBusy=true;
   var pCtl=null, pTmo=null;
+  var h='', age='', dur=null, headMs=null;
   var t0=(window.performance&&performance.now)?performance.now():Date.now();
   try{
     var pOpts={cache:'no-store'};
@@ -1150,15 +1151,17 @@ async function poll(){
       pTmo=setTimeout(function(){ pCtl.abort(); }, 800);
     }
     var r=await fetch('/api/data',pOpts);
-    var h=r.headers.get('X-Stm')||'none';
-    var age=parseInt(r.headers.get('X-Frame-Age')||'0',10)||0;
+    headMs=Math.round(((window.performance&&performance.now)?performance.now():Date.now())-t0);
+    h=r.headers.get('X-Stm')||'none';
+    age=parseInt(r.headers.get('X-Frame-Age')||'0',10)||0;
     var txt=await r.text();
-    var dur=Math.round(((window.performance&&performance.now)?performance.now():Date.now())-t0);
+    dur=Math.round(((window.performance&&performance.now)?performance.now():Date.now())-t0);
     var j=JSON.parse(txt);
-    if(j && j.cfg){ window.cfg=j.cfg; if(window.onCfg) window.onCfg(j.cfg); return; }
-    if(j && j.hg){ window.hg=j.hg; if(window.onHg) window.onHg(j); return; }
-    if(j && j.lt){ window.lt=j.lt; window.lcn=(j.lcn!==undefined?j.lcn:window.lcn); return; }
+    if(j && j.cfg){ csvEvt('aux_cfg',dur,h,age,headMs); window.cfg=j.cfg; if(window.onCfg) window.onCfg(j.cfg); return; }
+    if(j && j.hg){ csvEvt('aux_hg',dur,h,age,headMs); window.hg=j.hg; if(window.onHg) window.onHg(j); return; }
+    if(j && j.lt){ csvEvt('aux_lt',dur,h,age,headMs); window.lt=j.lt; window.lcn=(j.lcn!==undefined?j.lcn:window.lcn); return; }
     if(j && (j.fta || j.ftb)){
+      csvEvt('aux_fast',dur,h,age,headMs);
       if(j.fs!==undefined && j.fs!==window.fastSeq){ window.fastSeq=j.fs; window.fastRows=[]; window.fastGotA=false; window.fastGotB=false; }
       if(!window.fastRows) window.fastRows=[];
       if(j.fta && !window.fastGotA){ window.fastRows=window.fastRows.concat(j.fta); window.fastGotA=true; }
@@ -1171,7 +1174,7 @@ async function poll(){
     if(!j || j.rpm===undefined){
       dim(true);
       link(false, h==='stale'?('STM32: молчит '+Math.round(age/1000)+' с'):'STM32: нет кадров');
-      csvEvt('noframe', dur, h, age);
+      csvEvt('noframe', dur, h, age, headMs);
       return;
     }
     st=j; render(j);
@@ -1199,16 +1202,17 @@ csvRows.push([(Date.now()/1000).toFixed(2), j.rpm, j.rpm_set,
         (j.cls/ic0).toFixed(2), (j.cn/ic0).toFixed(2),
         j.tcap, j.tband, j.tdz, j.trate,
         (j.timax/ic0).toFixed(2), (j.tfloor/ic0).toFixed(2), j.thold,
-        j.kp, j.ki, j.kd, (j.tqp!==undefined?j.tqp:''), lastUp, (j.on_sw!==undefined?j.on_sw:''), (j.tg!==undefined?j.tg:''), (j.rmp!==undefined?j.rmp:''), (j.rs!==undefined?j.rs:''), (j.rn!==undefined?j.rn:''), (j.ht!==undefined?j.ht:''), (j.soft!==undefined?j.soft:''), (j.ecnt!==undefined?j.ecnt:''), csvq(j.mfw||''), (j.swant!==undefined?(j.swant/ic0).toFixed(3):''), (j.sint!==undefined?j.sint:''), (j.wp!==undefined?(j.wp/ic0).toFixed(3):''), (j.ff!==undefined?(j.ff/ic0).toFixed(3):''), (j.tfr!==undefined?j.tfr:''), (j.uok!==undefined?j.uok:''), (j.ubs!==undefined?j.ubs:''), (j.wtx!==undefined?j.wtx:''), (j.wdr!==undefined?j.wdr:''), (j.tfo!==undefined?j.tfo:''), (j.won!==undefined?j.won:''), (j.wrx!==undefined?j.wrx:''), (j.nc!==undefined?j.nc:''), (j.nt!==undefined?j.nt:''), (j.nm!==undefined?j.nm:''), csvq(j.kl||''), csvq(lastCl)].concat(diagCols(evt,dur,h,age)).join(',')+'\n');
+        j.kp, j.ki, j.kd, (j.tqp!==undefined?j.tqp:''), lastUp, (j.on_sw!==undefined?j.on_sw:''), (j.tg!==undefined?j.tg:''), (j.rmp!==undefined?j.rmp:''), (j.rs!==undefined?j.rs:''), (j.rn!==undefined?j.rn:''), (j.ht!==undefined?j.ht:''), (j.soft!==undefined?j.soft:''), (j.ecnt!==undefined?j.ecnt:''), csvq(j.mfw||''), (j.swant!==undefined?(j.swant/ic0).toFixed(3):''), (j.sint!==undefined?j.sint:''), (j.wp!==undefined?(j.wp/ic0).toFixed(3):''), (j.ff!==undefined?(j.ff/ic0).toFixed(3):''), (j.tfr!==undefined?j.tfr:''), (j.uok!==undefined?j.uok:''), (j.ubs!==undefined?j.ubs:''), (j.wtx!==undefined?j.wtx:''), (j.wdr!==undefined?j.wdr:''), (j.tfo!==undefined?j.tfo:''), (j.won!==undefined?j.won:''), (j.wrx!==undefined?j.wrx:''), (j.nc!==undefined?j.nc:''), (j.nt!==undefined?j.nt:''), (j.nm!==undefined?j.nm:''), csvq(j.kl||''), csvq(lastCl)].concat(diagCols(evt,dur,h,age,headMs)).join(',')+'\n');
     }
+    else csvOverflow();
     if(h==='ok'){ link(true,'STM32: онлайн'); dim(false); pushHist(j); }
     else { link(false,'STM32: молчит '+Math.round(age/1000)+' с'); dim(true); }
   }catch(e){
     dim(true);
     var an=(e&&e.name)||'';
     link(false, an === 'AbortError' ? 'HTTP: таймаут' : 'STM32: нет связи');
-    var dd=Math.round(((window.performance&&performance.now)?performance.now():Date.now())-t0);
-    csvEvt(an === 'AbortError' ? 'abort' : (an === 'SyntaxError' ? 'json' : 'neterr'), dd, '', '');
+    var dd=dur!==null ? dur : Math.round(((window.performance&&performance.now)?performance.now():Date.now())-t0);
+    csvEvt(an === 'AbortError' ? 'abort' : (an === 'SyntaxError' ? 'json' : 'neterr'), dd, h, age, headMs);
   }
   finally{ if(pTmo) clearTimeout(pTmo); pollBusy=false; }
 }
@@ -1454,7 +1458,7 @@ function drawChart(id,k1,k2,col,colDash,unit,dec,minMax){
 async function info(){
   try{
     var j=await (await fetch('/api/info',{cache:'no-store'})).json();
-    lastInfo=j;
+    lastInfo=j; lastInfoMs=Date.now();
     var wifi='Wi-Fi: '+j.mode+' · точка '+j.apip;
     if(j.mode==='AP+STA') wifi += (j.staip ? (' · сеть '+j.staip) : ' · STA нет связи');
     if(j.clients) wifi += ' · клиентов '+j.clients;
@@ -1603,24 +1607,35 @@ $('zGo').onclick=function(){
 };
 
 /* --- терминал: любые команды из белого списка и запись телеметрии в CSV --- */
-var termLines=[], csvRows=[], csvOn=false;
-var lastInfo=null;
-/* Диагностика связи (ревью Copilot по docs/76): к каждой строке CSV
-   добавляются исход и длительность запроса /api/data, X-Stm/X-Frame-Age
-   и последний снимок /api/info (ESP). Неудачные fetch пишутся отдельной
-   строкой с пустыми полями телеметрии (evt=abort/json/neterr/noframe). */
-function diagCols(evt,dur,xstm,xage){
+var termLines=[], csvRows=[], csvOn=false, csvFullNoted=false;
+var lastInfo=null, lastInfoMs=0;
+/* Диагностика связи (ревью Copilot по docs/76 и 78): к каждой строке CSV
+   добавляются исход и длительность запроса /api/data, X-Stm/X-Frame-Age,
+   время до заголовков и последний снимок /api/info (ESP) с его возрастом.
+   Неудачные fetch пишутся отдельной строкой с пустыми полями телеметрии
+   (evt=abort/json/neterr/noframe); ответы не-телеметрии — aux_cfg/aux_hg/
+   aux_lt/aux_fast. */
+function diagCols(evt,dur,xstm,xage,headMs){
   var q=lastInfo||{};
   function f(k){ return (q[k]!==undefined&&q[k]!==null)?q[k]:''; }
   return [evt, dur, xstm, xage, f('hreq'), f('frames'), f('fps'), f('bad'),
-          f('gap'), f('gapNow'), f('rssi'), f('clients'), f('up')];
+          f('gap'), f('gapNow'), f('rssi'), f('clients'), f('up'),
+          lastInfoMs ? Math.round(Date.now()-lastInfoMs) : '',
+          (headMs!==undefined&&headMs!==null)?headMs:''];
 }
-function csvEvt(evt,dur,xstm,xage){
-  if(!csvOn || csvRows.length>=20000) return;
+function csvOverflow(){
+  if(csvOn && csvRows.length>=20000 && !csvFullNoted){
+    csvFullNoted=true;
+    termLog('CSV: лимит 20000 строк — запись остановлена, нажмите «Стоп и скачать»');
+  }
+}
+function csvEvt(evt,dur,xstm,xage,headMs){
+  if(!csvOn) return;
+  if(csvRows.length>=20000){ csvOverflow(); return; }
   var a=new Array(97);
   for(var k=0;k<97;k++) a[k]='';
   a[0]=(Date.now()/1000).toFixed(2);
-  csvRows.push(a.concat(diagCols(evt,dur,xstm,xage)).join(',')+'\n');
+  csvRows.push(a.concat(diagCols(evt,dur,xstm,xage,headMs)).join(',')+'\n');
 }
 
 function termLog(s){
@@ -1643,6 +1658,7 @@ $('termGo').onclick=function(){
 
 $('csvBtn').onclick=function(){
   if(!csvOn){
+    csvFullNoted=false;
     csvOn=true; csvRows=[];
     $('csvBtn').textContent='Стоп и скачать'; $('csvBtn').classList.add('on');
     termLog('запись CSV начата');
@@ -1650,7 +1666,7 @@ $('csvBtn').onclick=function(){
   }
   csvOn=false;
   $('csvBtn').textContent='Записать CSV'; $('csvBtn').classList.remove('on');
-  var head='t,rpm,rpm_set,renc,cur_a,rms_a,duty_pct,trip,iref_a,cl_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,kpm,kdm,bk,bki,bkd,cikp,ciki,th,rr,pl,thp,thf,tht,thi,eg,eok,ew,eper,eage,emed,eglt,egls,eglw,egla,ereason,esp,eduty,ovr,fr,fd,sl,ss,ru,rd,bt,cls_a,cn_a,tcap,tband,tdz,trate,timax_a,tfloor_a,thold,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,soft,ecnt,mfw,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,tfo,won,wrx,nc,nt,nm,kl,cmd,evt,dur_ms,xstm,xage,ehreq,eframes,efps,ebad,egap,egapnow,erssi,eclients,eup\n';
+  var head='t,rpm,rpm_set,renc,cur_a,rms_a,duty_pct,trip,iref_a,cl_a,limit,bst,pot,on,ul,prot,tq,ol,auto,kpu,kiu,kdu,kpm,kdm,bk,bki,bkd,cikp,ciki,th,rr,pl,thp,thf,tht,thi,eg,eok,ew,eper,eage,emed,eglt,egls,eglw,egla,ereason,esp,eduty,ovr,fr,fd,sl,ss,ru,rd,bt,cls_a,cn_a,tcap,tband,tdz,trate,timax_a,tfloor_a,thold,kp,ki,kd,tqp,up,on_sw,tg,rmp,rs,rn,ht,soft,ecnt,mfw,swant_a,sint,wp_a,ff_a,tfr,uok,ubs,wtx,wdr,tfo,won,wrx,nc,nt,nm,kl,cmd,evt,dur_ms,xstm,xage,ehreq,eframes,efps,ebad,egap,egapnow,erssi,eclients,eup,einfo_age_ms,ehead_ms\n';
   var blob=new Blob([head+csvRows.join('')],{type:'text/csv;charset=utf-8'});
   var a=document.createElement('a');
   a.href=URL.createObjectURL(blob);
