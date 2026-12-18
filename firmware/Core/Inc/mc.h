@@ -130,13 +130,16 @@ typedef enum
 #define START_PWM_MAX_PCT   30u     /* потолок ШИМ на старте, % от PWM_MAX  */
 #define START_PWM_TIME_MS   800u
 #define THERMAL_MAX_LIMIT   10000000u
-#define ENC_FAULT_MS        3000u   /* ШИМ есть, отклика нет -> обрыв датчика */
+#define ENC_FAULT_MS        500u    /* мин. порог возраста фронта (обрыв)     */
+#define ENC_FAST_FAULT_MS   300u    /* быстрый TRIP_ENC при насыщении контура */
+#define ENC_PERIOD_FACTOR_X10 25u   /* порог = 2.5 × последний принятый период */
+#define ENC_PERIOD_MAX_MS   5000u   /* предел периода для порога (0.5 об/мин) */
 #define ENC_TIMEOUT_US      300000u /* нет фронтов -> обороты строго 0        */
 #define ENC_MIN_PULSE_US    50u     /* короче — дребезг                       */
 #define ENC_MIN_WIDTH_US    15u     /* импульс уже — помеха, не прорезь      */
 #define ENC_MOVE_RPM        30u     /* выше — считаем, что привод реально ехал */
 #define ENC_STALL_RPM       10u     /* ниже — нет вращения                      */
-#define ENC_START_CONFIRM_MS 5000u  /* пуск не подтверждён: нет хода за это время */
+#define ENC_START_CONFIRM_MS 1000u  /* пуск не подтверждён: нет хода за это время */
 #define ENC_USE_CENTER      1       /* 1 = по центрам прорезей, 0 = старый   */
 #define BTN_DEB_MS          30u
 

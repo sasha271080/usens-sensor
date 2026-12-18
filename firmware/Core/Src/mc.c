@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-enc7"
+#define MCU_FW "30c84c5-enc8"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -1458,7 +1458,10 @@ static void control_reset(uint8_t src)
   sp_err_filt_fx = 0;
   ci_integral_fx = 0;
   enc_moved = 0u;
-  enc_reason = 0u;
+  /* «Останов в цикле» (src=3) после срабатывания защиты не стирает причину
+     TRIP_ENC: она должна оставаться в телеметрии (ereason) до явного сброса
+     защёлки (RS или новый пуск через control_reset(1)). */
+  if (src != 3u) enc_reason = 0u;
   /* Новый пуск: полностью сбрасываем измерение энкодера (метки, кольцо,
      медиану, антиглитч). Иначе после повторного пуска медиана смешала бы
      старые периоды с новыми, а антиглитч сравнивал бы первый разгон со
@@ -1990,10 +1993,15 @@ static void speed_and_limits(uint32_t dt_us)
      Независимый признак — ВОЗРАСТ последнего принятого фронта (enc_last_us).
        * reason=1 — пропажа сигнала ПОСЛЕ подтверждённого движения
          (enc_moved: обороты достигали ENC_MOVE_RPM). Датчик/линия оборвались
-         на ходу. Порог оборотов ENC_STALL_RPM + выдержка ENC_FAULT_MS.
-       * reason=3 — пуск/движение НЕ подтверждены: за ENC_START_CONFIRM_MS ход
-         так и не появился и нет свежих периодов (age_ms > ENC_TIMEOUT_US/1000
-         = 300 мс), НЕЗАВИСИМО от тока. Живой энкодер на
+         на ходу. Условие: rpe < ENC_STALL_RPM и возраст больше динамического
+         порога (2.5 × последний принятый период, не меньше ENC_FAULT_MS =
+         500 мс; на 1 об/мин ~2.5 с, на 0.5 об/мин 5 с). Быстрый путь: если
+         контур насыщен (mc_i_ref у current_limit или mc_duty у ограничителя
+         DL/PWM_MAX) — достаточно ENC_FAST_FAULT_MS (300 мс), чтобы мотор не
+         успел разогнаться без ОС.
+       * reason=3 — пуск/движение НЕ подтверждены: за ENC_START_CONFIRM_MS
+         (1000 мс) ход так и не появился и нет свежих периодов
+         (age_ms > ENC_START_CONFIRM_MS), НЕЗАВИСИМО от тока. Живой энкодер на
          10..29 об/мин ложного трипа не даёт — age_ms остаётся малым.
          Заклинивание при пуске по этому сигналу не отличить от обрыва
          датчика, поэтому безопаснее остановиться; OC/I²t продолжают вести
@@ -2004,10 +2012,32 @@ static void speed_and_limits(uint32_t dt_us)
     uint8_t  driving = (mc_duty > (uint32_t)(PWM_MAX / 10)) ||
                        (mc_i_ref > (int32_t)(current_limit / 4));
 
+    /* Динамический порог по последнему принятому периоду (enc_last_d):
+       после обрыва он хранит последний нормальный период. */
+    uint32_t last_period_ms = enc_last_d / 1000u;
+    if (last_period_ms < 1u) last_period_ms = 1u;
+    if (last_period_ms > ENC_PERIOD_MAX_MS) last_period_ms = ENC_PERIOD_MAX_MS;
+    uint32_t dynamic_fault_ms = (last_period_ms * ENC_PERIOD_FACTOR_X10) / 10u;
+    if (dynamic_fault_ms < ENC_FAULT_MS) dynamic_fault_ms = ENC_FAULT_MS;
+
+    /* Насыщение контура скорости: уставка тока у предела или ШИМ у
+       ограничителя (DL, иначе PWM_MAX). */
+    uint32_t duty_cap = (duty_lim_pct > 0u)
+                      ? ((uint32_t)PWM_MAX * (uint32_t)duty_lim_pct) / 100u
+                      : (uint32_t)PWM_MAX;
+    uint8_t loop_saturated =
+        (mc_i_ref >= (int32_t)(current_limit * 85u / 100u)) ||
+        (mc_duty >= duty_cap * 90u / 100u);
+
     if (rpe >= ENC_MOVE_RPM) enc_moved = 1u;   /* ход был — обрыв отличим */
 
-    if (!ol_mode && !tq_mode && mc_inverter_on && driving &&
-        enc_moved && rpe < ENC_STALL_RPM && age_ms > ENC_FAULT_MS)
+    uint8_t enc_lost =
+        !ol_mode && !tq_mode && mc_inverter_on && driving &&
+        enc_moved && rpe < ENC_STALL_RPM;
+
+    if (enc_lost &&
+        (age_ms > dynamic_fault_ms ||
+         (loop_saturated && age_ms > ENC_FAST_FAULT_MS)))
     {
       enc_reason = 1u;        /* пропажа сигнала после подтверждённого движения */
       trip_set(TRIP_ENC);
@@ -2015,7 +2045,7 @@ static void speed_and_limits(uint32_t dt_us)
 
     if (!ol_mode && !tq_mode && mc_inverter_on && driving &&
         !enc_moved && rpe < ENC_MOVE_RPM &&
-        age_ms > (ENC_TIMEOUT_US / 1000u) &&
+        age_ms > ENC_START_CONFIRM_MS &&
         (now - on_tick) >= ENC_START_CONFIRM_MS)
     {
       enc_reason = 3u;        /* пуск/движение не подтверждены */
