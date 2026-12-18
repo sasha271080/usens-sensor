@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.96     2026-12-18      2.96: aux_cfg/hg/lt/fast в CSV, сохранённые X-Stm/X-Frame-Age в catch, einfo_age_ms, ehead_ms, уведомление о лимите строк (ревью docs/78)
+   ВЕРСИЯ ПАНЕЛИ 2.97     2026-12-18      2.97: diagNow() — монотонное время для poll/снимка /api/info; phase и evt=clienterr (ревью docs/79)
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -157,7 +157,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.96-sens"
+#define FW_VERSION      "2.97-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -1135,6 +1135,9 @@ function link(ok,txt){
 
 /* Флаг от перекрытия запросов: при опросе 100 мс медленный ответ Wi-Fi
    иначе запускает второй fetch поверх первого и копит очередь. */
+function diagNow(){
+  return (window.performance && performance.now) ? performance.now() : Date.now();
+}
 var pollBusy=false;
 async function poll(){
   if(pollBusy) return;
@@ -1142,7 +1145,8 @@ async function poll(){
   pollBusy=true;
   var pCtl=null, pTmo=null;
   var h='', age='', dur=null, headMs=null;
-  var t0=(window.performance&&performance.now)?performance.now():Date.now();
+  var phase='fetch';
+  var t0=diagNow();
   try{
     var pOpts={cache:'no-store'};
     if(window.AbortController){
@@ -1151,12 +1155,15 @@ async function poll(){
       pTmo=setTimeout(function(){ pCtl.abort(); }, 800);
     }
     var r=await fetch('/api/data',pOpts);
-    headMs=Math.round(((window.performance&&performance.now)?performance.now():Date.now())-t0);
+    phase='body';
+    headMs=Math.round(diagNow()-t0);
     h=r.headers.get('X-Stm')||'none';
     age=parseInt(r.headers.get('X-Frame-Age')||'0',10)||0;
     var txt=await r.text();
-    dur=Math.round(((window.performance&&performance.now)?performance.now():Date.now())-t0);
+    dur=Math.round(diagNow()-t0);
+    phase='json';
     var j=JSON.parse(txt);
+    phase='process';
     if(j && j.cfg){ csvEvt('aux_cfg',dur,h,age,headMs); window.cfg=j.cfg; if(window.onCfg) window.onCfg(j.cfg); return; }
     if(j && j.hg){ csvEvt('aux_hg',dur,h,age,headMs); window.hg=j.hg; if(window.onHg) window.onHg(j); return; }
     if(j && j.lt){ csvEvt('aux_lt',dur,h,age,headMs); window.lt=j.lt; window.lcn=(j.lcn!==undefined?j.lcn:window.lcn); return; }
@@ -1211,8 +1218,11 @@ csvRows.push([(Date.now()/1000).toFixed(2), j.rpm, j.rpm_set,
     dim(true);
     var an=(e&&e.name)||'';
     link(false, an === 'AbortError' ? 'HTTP: таймаут' : 'STM32: нет связи');
-    var dd=dur!==null ? dur : Math.round(((window.performance&&performance.now)?performance.now():Date.now())-t0);
-    csvEvt(an === 'AbortError' ? 'abort' : (an === 'SyntaxError' ? 'json' : 'neterr'), dd, h, age, headMs);
+    var dd=dur!==null ? dur : Math.round(diagNow()-t0);
+    var evt=an==='AbortError' ? 'abort' :
+            an==='SyntaxError' ? 'json' :
+            phase==='process' ? 'clienterr' : 'neterr';
+    csvEvt(evt, dd, h, age, headMs);
   }
   finally{ if(pTmo) clearTimeout(pTmo); pollBusy=false; }
 }
@@ -1458,7 +1468,7 @@ function drawChart(id,k1,k2,col,colDash,unit,dec,minMax){
 async function info(){
   try{
     var j=await (await fetch('/api/info',{cache:'no-store'})).json();
-    lastInfo=j; lastInfoMs=Date.now();
+    lastInfo=j; lastInfoMs=diagNow();
     var wifi='Wi-Fi: '+j.mode+' · точка '+j.apip;
     if(j.mode==='AP+STA') wifi += (j.staip ? (' · сеть '+j.staip) : ' · STA нет связи');
     if(j.clients) wifi += ' · клиентов '+j.clients;
@@ -1620,7 +1630,7 @@ function diagCols(evt,dur,xstm,xage,headMs){
   function f(k){ return (q[k]!==undefined&&q[k]!==null)?q[k]:''; }
   return [evt, dur, xstm, xage, f('hreq'), f('frames'), f('fps'), f('bad'),
           f('gap'), f('gapNow'), f('rssi'), f('clients'), f('up'),
-          lastInfoMs ? Math.round(Date.now()-lastInfoMs) : '',
+          lastInfoMs ? Math.round(diagNow()-lastInfoMs) : '',
           (headMs!==undefined&&headMs!==null)?headMs:''];
 }
 function csvOverflow(){
