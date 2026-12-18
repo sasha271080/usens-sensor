@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.93     2026-12-18      Переключатель «Защита энкодера» (EP0/EP1) в панели, поле ep в кадре (enc11)
+   ВЕРСИЯ ПАНЕЛИ 2.94     2026-12-18      poll(): таймаут 800 мс показывается как «HTTP: таймаут» (P1), 2.93 — тумблер EP
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -157,7 +157,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.93-sens"
+#define FW_VERSION      "2.94-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -1198,7 +1198,11 @@ csvRows.push([(Date.now()/1000).toFixed(2), j.rpm, j.rpm_set,
     }
     if(h==='ok'){ link(true,'STM32: онлайн'); dim(false); pushHist(j); }
     else { link(false,'STM32: молчит '+Math.round(age/1000)+' с'); dim(true); }
-  }catch(e){ dim(true); link(false,'STM32: нет связи'); }
+  }catch(e){
+    dim(true);
+    link(false, e && e.name === 'AbortError'
+      ? 'HTTP: таймаут' : 'STM32: нет связи');
+  }
   finally{ if(pTmo) clearTimeout(pTmo); pollBusy=false; }
 }
 
