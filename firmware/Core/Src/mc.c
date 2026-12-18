@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-enc9"
+#define MCU_FW "30c84c5-enc10"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -734,6 +734,7 @@ static uint32_t on_tick = 0;
 static uint32_t pot_prev = 0;
 static int32_t  pot_dir = 0;
 static uint32_t pot_zero_tick = 0;
+static uint8_t  pot_stopped = 0u;
 static uint32_t btn_raw_prev = 1;
 static uint32_t btn_deb_tick = 0;
 static uint8_t  start_prev  = 0u;   /* прошлое состояние запроса пуска */
@@ -2009,6 +2010,8 @@ static void speed_and_limits(uint32_t dt_us)
   {
     int32_t  rpe    = (mc_rpm_enc < 0) ? -mc_rpm_enc : mc_rpm_enc;
     uint32_t age_ms = (mc_us() - enc_last_us) / 1000u;
+    uint8_t pot_stop_inhibit = pot_stopped ||
+        (!tq_mode && !rpm_virt_sw && mc_pot_raw < 50u);
     uint8_t  driving = (mc_duty > (uint32_t)(PWM_MAX / 10)) ||
                        (mc_i_ref > (int32_t)(current_limit / 4));
 
@@ -2032,7 +2035,7 @@ static void speed_and_limits(uint32_t dt_us)
     if (rpe >= ENC_MOVE_RPM) enc_moved = 1u;   /* ход был — обрыв отличим */
 
     uint8_t enc_lost =
-        !ol_mode && !tq_mode && mc_inverter_on && driving &&
+        !ol_mode && !tq_mode && mc_inverter_on && driving && !pot_stop_inhibit &&
         enc_moved && rpe < ENC_STALL_RPM;
 
     if (enc_lost &&
@@ -2044,7 +2047,7 @@ static void speed_and_limits(uint32_t dt_us)
     }
 
     if (!ol_mode && !tq_mode && mc_inverter_on && driving &&
-        !enc_moved && rpe < ENC_MOVE_RPM &&
+        !pot_stop_inhibit && !enc_moved && rpe < ENC_MOVE_RPM &&
         age_ms > ENC_START_CONFIRM_MS &&
         (now - on_tick) >= ENC_START_CONFIRM_MS)
     {
@@ -2724,6 +2727,51 @@ void mc_task(void)
     process_block(blk);
     button_task();
 
+  /* --- стоп ручкой в ноль: до speed_and_limits(), чтобы сброс/подавление
+     защиты энкодера срабатывали раньше проверок TRIP_ENC ----------------
+     Ручка оборотов в нуле — штатный останов: после выдержки 150 мс делаем
+     control_reset(2) и взводим pot_stopped; возврат ручки (порог выхода
+     60 — гистерезис) — новый пуск: control_reset(1) и свежие on_tick/
+     start_tick (окно ENC_START_CONFIRM_MS, как при пуске кнопкой).
+     thermal_integral не трогаем: тепловая память не стирается ручкой.
+     В тяге (TQ) ручка — tq_pot_raw; при виртуальном задатчике (RV)
+     физический PA2 в нуле — НЕ команда стоп. */
+  if (!mc_inverter_on || mc_trip != TRIP_NONE || ol_mode)
+  {
+    pot_zero_tick = 0;
+    pot_stopped = 0u;
+  }
+  else
+  {
+    uint32_t pot_now = HAL_GetTick();
+    uint32_t pot_stop = tq_mode ? tq_pot_raw : mc_pot_raw;
+    uint8_t pot_is_stop = (tq_mode || !rpm_virt_sw) ? 1u : 0u;
+    uint32_t pot_exit = pot_stopped ? 60u : 50u;
+    if (pot_is_stop && pot_stop < pot_exit)
+    {
+      if (pot_zero_tick == 0) pot_zero_tick = pot_now;
+      if ((pot_now - pot_zero_tick) > 150u)
+      {
+        if (!pot_stopped)
+        {
+          control_reset(2);
+          pot_stopped = 1u;
+        }
+      }
+    }
+    else
+    {
+      pot_zero_tick = 0;
+      if (pot_stopped)
+      {
+        pot_stopped = 0u;
+        control_reset(1);
+        on_tick = pot_now;
+        start_tick = pot_now;
+      }
+    }
+  }
+
   /* --- статистика датчиков: скользящее окно 1 с --- */
   {
     int32_t delta = (int32_t)mc_pot_raw - (int32_t)pot_prev;
@@ -2843,27 +2891,18 @@ void mc_task(void)
       continue;          /* не return: мы внутри цикла по блокам АЦП */
     }
 
-    /* Потенциометр оборотов в нуле — стоп или стоп по ручке тока в тяге.
-       В обычном режиме при активном виртуальном задатчике (ползунок RV)
-       физический PA2 может стоять в нуле — это НЕ команда стоп. Раньше
-       проверка игнорировала rpm_virt_sw и через 150 мс гасила ШИМ, хотя
-       задание было с ползунка; в SP1/SP2 это выглядело как «пуск не
-       работает». В тяге по-прежнему смотрим PA3. */
-    uint32_t pot_stop = tq_mode ? tq_pot_raw : mc_pot_raw;
-    uint8_t pot_is_stop = (tq_mode || !rpm_virt_sw) ? 1u : 0u;
-    if (pot_is_stop && pot_stop < 50u)
+    /* Останов ручкой в ноль уже обработан выше (pot_stopped взведён до
+       speed_and_limits, там же control_reset(2) и сброс/подавление защиты
+       энкодера). Здесь — только удержание нулевой скважности, пока ручка
+       стоит в нуле или ниже порога выхода. */
+    if (pot_stopped)
     {
-      if (pot_zero_tick == 0) pot_zero_tick = HAL_GetTick();
-      if ((HAL_GetTick() - pot_zero_tick) > 150u)
-      {
-        mc_duty = 0; pwm_apply(0);
-        sp_integral_fx = 0; ci_integral_fx = 0;
-        sp_kick_reset = 1u;   /* повторный пуск должен снова получить подхват */
-        duty_tract_sat = 0u;
-        continue;      /* не return: мы внутри цикла по блокам АЦП */
-      }
+      mc_duty = 0; pwm_apply(0);
+      sp_integral_fx = 0; ci_integral_fx = 0;
+      sp_kick_reset = 1u;
+      duty_tract_sat = 0u;
+      continue;      /* не return: мы внутри цикла по блокам АЦП */
     }
-    else pot_zero_tick = 0;
 
     /* --- 1. внешний контур: сколько тока просим --- */
     int32_t i_max = (int32_t)current_limit;

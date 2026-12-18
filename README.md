@@ -455,6 +455,16 @@ logs/                         — телеметрия (CSV)
   `control_reset(1); on_tick=start_tick=now` при возврате ручки; 8 пунктов
   (флаг по веткам, гонка в блоке, замороженный `iref`, `thermal_integral`,
   `start_tick`/пусковой потолок, телеметрия, план проверки).
+- [`docs/74-ENC10-ПРАВКА-ЛОЖНЫЙ-TRIP-ENC-РУЧКА.md`](docs/74-ENC10-ПРАВКА-ЛОЖНЫЙ-TRIP-ENC-РУЧКА.md) —
+  **enc10: применена правка Copilot** по docs/73 (`MCU_FW="30c84c5-enc10"`):
+  `pot_stop_inhibit` подавляет `TRIP_ENC` reason=1/3 пока ручка в нуле или
+  `pot_stopped`; обработка ручки перенесена до `speed_and_limits()`;
+  после 150 мс — `control_reset(2)` + `pot_stopped`, возврат ручки
+  (гистерезис 50/60) — `control_reset(1); on_tick=start_tick=now`;
+  старый блок `pot_stop` → `if (pot_stopped)`; `thermal_integral` не
+  обнуляется. Сборка text 81088/data 748/bss 18880 (RAM 19628/20480,
+  свободно 852). Приоритет P1; нужен стендовый прогон «пуск → ручка в
+  ноль → ручка вверх».
 
 ## Модель в двух строках
 
