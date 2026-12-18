@@ -148,6 +148,10 @@ void mc_cmd_parse(const uint8_t *buf, uint32_t len)
   if (match(buf, len, "TE", 2) && len >= 3) { thermal_enable = (buf[2] == '1'); return; }
   if (match(buf, len, "ME", 2) && len >= 3) { max_enable     = (buf[2] == '1'); return; }
   if (match(buf, len, "HW", 2) && len >= 3) { hw_enable      = (buf[2] == '1'); return; }
+  /* EP1/EP0 — защита энкодера (TRIP_ENC) вкл/выкл. EP0 нужен для стоянки
+     под ограничением момента: мотор стоит на токе, защита не должна
+     принимать это за обрыв. EP1 — штатная защита (по умолчанию). */
+  if (match(buf, len, "EP", 2) && len >= 3) { enc_prot_enable = (buf[2] == '1'); return; }
   /* FT — выдать быстрый след срыва (32 отсчёта по ~2.2 мс), кадр ft. */
   if (match(buf, len, "FT", 2)) { mc_fast_dump_req = 1u; return; }
   /* ADxxx — задержка авторазблокировки после старта, мс (0 = только UL1) */

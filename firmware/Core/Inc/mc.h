@@ -197,6 +197,7 @@ extern volatile uint8_t  torque_limit;
 extern volatile uint8_t  thermal_enable;
 extern volatile uint8_t  max_enable;
 extern volatile uint8_t  hw_enable;     /* аппаратная защита BKIN */
+extern volatile uint8_t  enc_prot_enable;  /* EP — защита энкодера TRIP_ENC разрешена */
 extern volatile uint32_t arm_delay_ms;   /* AD — авторазблокировка после старта, мс */
 extern volatile uint8_t  inverter_sw;
 extern volatile uint8_t  mc_armed;      /* UL — выход разрешён после старта */

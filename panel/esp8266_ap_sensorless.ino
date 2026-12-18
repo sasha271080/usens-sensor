@@ -1,5 +1,5 @@
 /* ==========================================================================
-   ВЕРСИЯ ПАНЕЛИ 2.92     2026-12-15      CSV: lat_set,lat_meas,lat_dm,lat_trip,lat_cnt — снимок защёлки перелёта из кадра lt (usens46)
+   ВЕРСИЯ ПАНЕЛИ 2.93     2026-12-18      Переключатель «Защита энкодера» (EP0/EP1) в панели, поле ep в кадре (enc11)
 
    1.0  базовая панель: телеметрия, команды, TCP-мост, PG-пинг
    1.1  два графика — обороты и ток, выбор серий, пауза, окно 60 с
@@ -157,7 +157,7 @@ CSV-шапка/строка синхронизированы.
  *  НАСТРОЙКИ
  * ========================================================================== */
 
-#define FW_VERSION      "2.92-sens"
+#define FW_VERSION      "2.93-sens"
 
 /* Должно совпадать с WIFI_BAUD в Core/Inc/mc_wifi.h */
 #define LINK_BAUD       230400u
@@ -657,6 +657,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
         <div class="tgl">Тепловая I&sup2;t <span class="cmd">TE</span><label class="sw"><input type="checkbox" id="te" data-on="te"><span></span></label></div>
         <div class="tgl">Максимальная &times;2 <span class="cmd">ME</span><label class="sw"><input type="checkbox" id="me" data-on="me"><span></span></label></div>
         <div class="tgl">Аппаратная защита <span class="cmd">HW</span><label class="sw"><input type="checkbox" id="hw" data-on="hw"><span></span></label></div>
+        <div class="tgl">Защита энкодера <span class="cmd">EP</span><label class="sw"><input type="checkbox" id="ep" data-on="ep" checked><span></span></label></div>
         <div class="tgl">Авто-ПИД <span class="cmd">a / m</span><label class="sw"><input type="checkbox" id="auto" data-on="auto"><span></span></label></div>
         <div class="tgl">Контроль пульсаций <span class="cmd">r / s</span><label class="sw"><input type="checkbox" id="rip" data-on="rip"><span></span></label></div>
       </div>
@@ -664,6 +665,7 @@ ul.legend b{color:#c9d4e2;min-width:24px;font-weight:600;flex:0 0 auto}
         <li><b>TL</b> — ограничение момента: ширина ШИМ режется по аналоговому входу PA3.</li>
         <li><b>TE</b> — тепловая защита I&sup2;t: копит перегрев и отключает мотор.</li>
         <li><b>HW</b> — аппаратная защита BKIN (компаратор шунта): HW0 отключает реакцию на срыв, HW1 включает.</li>
+        <li><b>EP</b> — защита энкодера (TRIP_ENC): EP0 отключает её на время стоянки под ограничением момента (мотор держит момент, стоя), EP1 включает обратно. Запрет/разблокировка выхода и тепловая защита продолжают действовать.</li>
         <li><b>ME</b> — разрешает кратковременный двойной предел тока.</li>
         <li><b>a / m</b> — авто-ПИД из таблицы зон или ручные коэффициенты.</li>
         <li><b>r / s</b> — контроль пульсаций тока.</li>
@@ -1122,7 +1124,7 @@ document.addEventListener('click',function(e){
 document.addEventListener('change',function(e){
   var t=e.target, key=t.dataset.on;
   if(!key) return;
-  var pairs={tl:['TL0','TL1'],te:['TE0','TE1'],me:['ME0','ME1'],hw:['HW0','HW1'],auto:['m','a'],rip:['s','r']};
+  var pairs={tl:['TL0','TL1'],te:['TE0','TE1'],me:['ME0','ME1'],hw:['HW0','HW1'],ep:['EP0','EP1'],auto:['m','a'],rip:['s','r']};
   var p=pairs[key];
   if(p) cmd(p[t.checked?1:0]);
 });
@@ -1315,6 +1317,7 @@ function render(j){
   for(var i=0;i<btns.length;i++) btns[i].classList.toggle('on', +btns[i].dataset.mode===j.prot);
 
   setChk('tl',j.tl); setChk('te',j.te); setChk('me',j.me); setChk('hw',j.hw);
+  if(typeof j.ep==='number') setChk('ep',j.ep);
   if(typeof j.nc==='number') $('nc').checked=!!j.nc;
   if(typeof j.nt==='number') setVal('nt',j.nt);
   if(typeof j.nm==='number') setVal('nm',j.nm);
@@ -2052,7 +2055,7 @@ static bool cmdAllowed(const String &c)
 
   static const char *NUM[] = {
     "KP", "KI", "KD", "SS", "RU", "RD", "RV", "RL", "RH",
-    "TE", "ME", "HW", "AD", "EW", "TL", "BT", "OL", "UL", "NC", "NT", "NM", "OP", "OT", "TQ", "TC", "TB", "TZ",
+    "TE", "ME", "HW", "EP", "AD", "EW", "TL", "BT", "OL", "UL", "NC", "NT", "NM", "OP", "OT", "TQ", "TC", "TB", "TZ",
     "TR", "TM", "TF", "TS", "CP", "CI", "CL", "CN", "DL", "FR", "FD", "SL",
     "WE", "P"
   };

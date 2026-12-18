@@ -30,7 +30,7 @@
 #include <stdint.h>
 
 /* Версия MCU для телеметрии: отличает сборки при разборе логов. */
-#define MCU_FW "30c84c5-enc10"
+#define MCU_FW "30c84c5-enc11"
 
 extern ADC_HandleTypeDef hadc1;
 extern TIM_HandleTypeDef htim1;
@@ -639,6 +639,7 @@ volatile uint8_t  torque_limit = 1;
 volatile uint8_t  thermal_enable = 1;   /* I²t — включён по умолчанию */
 volatile uint8_t  max_enable     = 1;   /* быстрый пик — включён по умолчанию */
 volatile uint8_t  hw_enable = 1;   /* HW — аппаратная защита BKIN разрешена */
+volatile uint8_t  enc_prot_enable = 1;   /* EP — защита энкодера (TRIP_ENC) разрешена */
 volatile uint32_t arm_delay_ms = 3000;   /* AD — авторазблокировка после старта */
 static uint8_t   arm_auto_done = 0;
 volatile uint8_t  inverter_sw = 0;
@@ -840,6 +841,7 @@ void mc_cfg_save(void)
   cfg.nc_en = nc_en;  cfg.nc_thr = nc_thr;  cfg.nc_mul = nc_mul;
   cfg.sl = speed_loop_div; cfg.fr = rpm_filt_shift; cfg.fd = derr_filt_shift;
   cfg.hw_en = hw_enable;
+  cfg.rsv1  = enc_prot_enable ? 0u : 1u;   /* защита энкодера: 0=вкл, 1=выкл (совместимо со старым конфигом) */
   cfg.rsv2  = (uint8_t)duty_lim_pct;   /* предел скважности, % */
   cfg.crc = cfg_crc(&cfg);
 
@@ -931,6 +933,10 @@ static void cfg_load(void)
   if (c->fd >= 1u && c->fd <= 4u)    derr_filt_shift = c->fd;
 
   if (c->hw_en <= 1u) hw_enable = (uint8_t)c->hw_en;
+  /* Защита энкодера (EP): в rsv1 хранится инвертированный признак
+     (0 = включена, 1 = выключена). Старый конфиг с rsv1 == 0 остаётся
+     с включённой защитой; мусор в байте (>1) игнорируем. */
+  if (c->rsv1 <= 1u) enc_prot_enable = (c->rsv1 & 1u) ? 0u : 1u;
   /* Предел скважности лежит в старом байте резерва.
      0 = не ограничено, больше 90 не бывает. */
   if (c->rsv2 <= 90u) duty_lim_pct = (uint8_t)c->rsv2;
@@ -958,6 +964,7 @@ void mc_cfg_reset(void)
   cl_min_abs = 458;
   current_limit_set = CURRENT_LIMIT;
   duty_lim_pct = 0;                /* предел скважности снимается */
+  enc_prot_enable = 1u;            /* защита энкодера включена */
 }
 
 /* ==========================================================================
@@ -2036,7 +2043,7 @@ static void speed_and_limits(uint32_t dt_us)
 
     uint8_t enc_lost =
         !ol_mode && !tq_mode && mc_inverter_on && driving && !pot_stop_inhibit &&
-        enc_moved && rpe < ENC_STALL_RPM;
+        enc_prot_enable && enc_moved && rpe < ENC_STALL_RPM;
 
     if (enc_lost &&
         (age_ms > dynamic_fault_ms ||
@@ -2047,7 +2054,7 @@ static void speed_and_limits(uint32_t dt_us)
     }
 
     if (!ol_mode && !tq_mode && mc_inverter_on && driving &&
-        !pot_stop_inhibit && !enc_moved && rpe < ENC_MOVE_RPM &&
+        !pot_stop_inhibit && enc_prot_enable && !enc_moved && rpe < ENC_MOVE_RPM &&
         age_ms > ENC_START_CONFIRM_MS &&
         (now - on_tick) >= ENC_START_CONFIRM_MS)
     {
@@ -2478,7 +2485,7 @@ static void telemetry(void)
       "\"limit\":%lu,\"auto\":%u,\"rip\":%u,\"on\":%u,\"on_sw\":%u,\"ul\":%u,\"cl\":%lu,\"cls\":%lu,\"dl\":%u,"
       "\"cn\":%lu,"
       "\"fr\":%lu,\"fd\":%lu,\"sl\":%lu,"
-      "\"tl\":%u,\"ss\":%lu,\"ru\":%lu,\"rd\":%lu,\"te\":%u,\"me\":%u,\"hw\":%u,\"ad\":%lu,\"vs\":%u,"
+      "\"tl\":%u,\"ss\":%lu,\"ru\":%lu,\"rd\":%lu,\"te\":%u,\"me\":%u,\"hw\":%u,\"ep\":%u,\"ad\":%lu,\"vs\":%u,"
       "\"vr\":%lu,\"rlo\":%lu,\"rhi\":%lu,\"prot\":%u,\"json\":%u,"
       "\"th\":%d,\"rr\":%d,\"pl\":%d,\"thp\":%d,\"thf\":%d,\"tht\":%d,\"thi\":%lu,"
       "\"ol\":%u,\"olduty\":%lu,"
@@ -2503,7 +2510,8 @@ static void telemetry(void)
       (unsigned)duty_lim_pct, (unsigned long)cl_min_abs,
       (unsigned long)rpm_filt_shift, (unsigned long)derr_filt_shift, (unsigned long)speed_loop_div, (unsigned)torque_limit,
       (unsigned long)ss_step, (unsigned long)ramp_step_up, (unsigned long)ramp_step_down,
-      (unsigned)thermal_enable, (unsigned)max_enable, (unsigned)hw_enable, (unsigned long)arm_delay_ms,
+      (unsigned)thermal_enable, (unsigned)max_enable, (unsigned)hw_enable, (unsigned)enc_prot_enable,
+      (unsigned long)arm_delay_ms,
       (unsigned)rpm_virt_sw, (unsigned long)rpm_virt,
       (unsigned long)rpm_lo, (unsigned long)rpm_hi,
       (unsigned)current_prot_mode, (unsigned)json_mode,
