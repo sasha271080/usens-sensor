@@ -537,6 +537,13 @@ logs/                         — телеметрия (CSV)
   abort по таймауту 800 мс (40 — заголовки пришли, тело нет; 38 — без
   заголовков), `erssi` −82…−94 дБм; STM32/UART исправны. Ссылки на все
   логи/разборы, 5 вопросов (причина, что делать, диагностика, план).
+- [`docs/85-ПАНЕЛЬ-2.98-ТЕЛО-ОТВЕТА-И-SENDCONTENT.md`](docs/85-ПАНЕЛЬ-2.98-ТЕЛО-ОТВЕТА-И-SENDCONTENT.md) —
+  **панель 2.98-sens (ревью docs/84)**: потоковое чтение тела
+  (`body_first_ms, body_last_ms, body_bytes, content_len`), на ESP замер
+  `sendContent` (`esend_us, esend_max_us, esend_slow, esend_last,
+  esend_len`), `ehcmax` (макс. `handleClient()`), `echain/echap`
+  (`WiFi.channel()`/`AP_CH`); CSV — 124 колонки. Таймаут 800 мс/опрос
+  300 мс не менялись.
 
 ## Модель в двух строках
 
