@@ -139,7 +139,7 @@ typedef enum
 #define ENC_MIN_WIDTH_US    15u     /* импульс уже — помеха, не прорезь      */
 #define ENC_MOVE_RPM        30u     /* выше — считаем, что привод реально ехал */
 #define ENC_STALL_RPM       10u     /* ниже — нет вращения                      */
-#define ENC_START_CONFIRM_MS 1000u  /* пуск не подтверждён: нет хода за это время */
+#define ENC_START_CONFIRM_MS 1500u  /* пуск не подтверждён: нет хода за это время */
 #define ENC_USE_CENTER      1       /* 1 = по центрам прорезей, 0 = старый   */
 #define BTN_DEB_MS          30u
 
