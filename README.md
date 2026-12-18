@@ -490,6 +490,12 @@ logs/                         — телеметрия (CSV)
   `tfr/wtx` ≠ приём на ESP (нужны `/api/info` `frames/fps/bad/gap/gapNow`),
   `rssi` — только STA ESP, `pollMs` по умолчанию 300; таймаут не поднят,
   следующий шаг — диагностика fetch/`/api/info` в CSV.
+- [`docs/78-ПАНЕЛЬ-2.95-ДИАГНОСТИКА-СВЯЗИ-В-CSV.md`](docs/78-ПАНЕЛЬ-2.95-ДИАГНОСТИКА-СВЯЗИ-В-CSV.md) —
+  **панель 2.95-sens: диагностика связи в CSV** (п.5 ревью Copilot):
+  в CSV добавлены 13 колонок `evt,dur_ms,xstm,xage,ehreq,eframes,efps,ebad,egap,egapnow,erssi,eclients,eup`
+  (итого 110); `dur_ms` — время `/api/data`, `evt=ok/stale/abort/json/neterr/noframe`;
+  неудачные fetch — отдельной строкой с пустыми полями телеметрии;
+  `info()` копит снимок `/api/info` в `lastInfo`. Вопрос на ревью Copilot.
 
 ## Модель в двух строках
 
